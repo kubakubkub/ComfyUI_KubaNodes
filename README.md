@@ -154,6 +154,14 @@ each part needs, plus the cache and menu settings.
 
 ## What's new
 
+**0.7.6** is a security update; please update. Models, Blender and the shelf's library are now stricter about which
+files a workflow or another computer can reach. YOLO tracking needs a recent ultralytics (tested with 8.4.189) and
+torch 2.6 or newer. If yours is too old, the tracker says what to update.
+
+New: **regions to mask files** saves your regions as named PNG masks and ID maps for After Effects,
+Houdini or TouchDesigner. Start with
+[`regions_to_mask_files.json`](example_workflows/regions_to_mask_files.json).
+
 **0.7.5**: you can drop whole folders on the shelf and search its library by prompt, file name, model, LoRA or tag.
 Click a file to see its settings or load its workflow. The shelf can also collect what you rendered this session.
 

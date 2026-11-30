@@ -18,6 +18,8 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(HERE))))     # ComfyUI (folder_paths)
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from kubakub import library as lib  # noqa: E402
 
@@ -199,6 +201,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("folder again: gone ones dropped, new ones in", L.search(tag="renders")["total"] == 4
           and not L.search("render_0")["total"] and L.search("render_9")["total"] == 1)
     check("cap on a big folder", L.add_folder(root, ["renders"], limit=2)["capped"])
+    everyone, others = L.search(limit=500), L.search(limit=500, fixed_only=True)
+    check("another computer finds only files in ComfyUI's own folders", 0 < others["total"] < everyone["total"]
+          and all(L.is_fixed(r["path"]) for r in others["items"]) and others["total"] == len(others["items"]))
+    fx = L.facets(True)
+    check("... and no added folders, also in the pick lists", fx["roots"] == [] and fx["count"] == others["total"] and L.facets()["roots"])
     check("forgetting a folder drops its files, keeps the rest", L.remove_root(root) == 4 and L.search()["total"] == 5)
     check("after forgetting, the folder is not allowed", not L.allowed(os.path.join(extra, "render_1.png")))
     os.remove(p_plain)
@@ -207,6 +214,42 @@ with tempfile.TemporaryDirectory() as tmp:
     L2 = lib.Library(os.path.join(tmp, "user", "library.db"), {"input": inp, "output": out, "temp": tmpd})
     check("the database keeps everything after a restart", L2.search("moss")["total"] == 1)
     L2.close()
+
+# --- "only from this computer": a tunnel (Colab's cloudflared) also connects from 127.0.0.1
+import _pack  # noqa: E402,F401
+from kubapack import settings as kst  # noqa: E402
+from kubapack.nodes.utils import nodes_library as nl  # noqa: E402
+
+
+class Request:
+    def __init__(self, remote, **headers):
+        from multidict import CIMultiDict
+        self.remote, self.headers = remote, CIMultiDict({k.replace("_", "-"): v for k, v in headers.items()})
+
+
+class FakeLibrary:
+    def is_fixed(self, path):
+        return path.startswith("output")
+
+
+keep, nl._library = nl._library, lambda: FakeLibrary()
+mine, added = {"path": "output/a.png", "name": "a.png"}, {"path": "private/b.png", "name": "b.png"}
+check("this computer sees every file and its path", nl._shown(mine, True) == mine and nl._shown(added, True) == added)
+check("another computer sees no added file, and no path", nl._shown(added, False) is None
+      and nl._shown(mine, False) == {"path": "a.png", "name": "a.png"} and nl._shown(None, False) is None)
+nl._library = keep
+
+real = kst.reachable_from_outside
+try:
+    kst.reachable_from_outside = lambda: False
+    check("this computer may index a folder", nl._local(Request("127.0.0.1")) and nl._local(Request("::1")))
+    check("another computer may not", not nl._local(Request("192.168.1.20")))
+    check("a tunnel or proxy on this computer may not", not any(nl._local(Request("127.0.0.1", **{h: "203.0.113.9"}))
+          for h in ("cf_connecting_ip", "X_Forwarded_For", "x_real_ip", "Forwarded", "CF_RAY")))
+    kst.reachable_from_outside = lambda: True
+    check("with --listen nobody may, also not from 127.0.0.1", not nl._local(Request("127.0.0.1")))
+finally:
+    kst.reachable_from_outside = real
 
 print()
 print("all library tests passed" if not failures else f"{len(failures)} FAILED: " + ", ".join(failures))

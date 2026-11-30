@@ -320,6 +320,7 @@ class Library:
         self.lock = threading.RLock()
         self.con = sqlite3.connect(db_path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        self.con.create_function("is_fixed", 1, lambda p: int(self.is_fixed(p)))
         self.con.execute("PRAGMA journal_mode=WAL")
         self.fts = True
         with self.lock, self.con:
@@ -347,6 +348,10 @@ class Library:
 
     def allowed(self, path: str) -> bool:
         return any(inside(path, r) for r in list(self.fixed.values()) + self.roots())
+
+    def is_fixed(self, path: str) -> bool:
+        """In ComfyUI's own input, output or temp folder (what another computer may see), not in an added one."""
+        return any(inside(path, r) for r in self.fixed.values())
 
     def source_of(self, path: str) -> str | None:
         """'file:<in input/>' / 'output:<in output/>' (what the shelf and the loaders take), else None."""
@@ -493,8 +498,8 @@ class Library:
         return d
 
     def search(self, q: str = "", kind: str = "", model: str = "", lora: str = "", tag: str = "",
-               sort: str = "newest", limit: int = 200, offset: int = 0) -> dict:
-        where, args = [], []
+               sort: str = "newest", limit: int = 200, offset: int = 0, fixed_only: bool = False) -> dict:
+        where, args = (["is_fixed(path)"] if fixed_only else []), []
         q = str(q or "").strip()
         if q:
             if self.fts:
@@ -527,11 +532,13 @@ class Library:
                                     args + [int(limit), int(offset)]).fetchall()
         return {"total": total, "items": [self._out(r) for r in rows]}
 
-    def facets(self) -> dict:
-        """The pick lists: models, LoRAs and tags with how many files use them; the added folders; the count."""
+    def facets(self, fixed_only: bool = False) -> dict:
+        """The pick lists: models, LoRAs and tags with how many files use them; the added folders; the count.
+        fixed_only: of ComfyUI's own folders, and no added folders."""
         models, loras, tags = {}, {}, {}
         with self.lock:
-            rows = self.con.execute("SELECT models, loras, tags FROM files").fetchall()
+            rows = self.con.execute("SELECT models, loras, tags FROM files"
+                                    + (" WHERE is_fixed(path)" if fixed_only else "")).fetchall()
         for r in rows:
             for m in json.loads(r["models"] or "[]"):
                 models[m] = models.get(m, 0) + 1
@@ -541,5 +548,6 @@ class Library:
                 if t:
                     tags[t] = tags.get(t, 0) + 1
         top = lambda d: [{"name": k, "count": v} for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
-        return {"count": len(rows), "models": top(models), "loras": top(loras), "tags": top(tags), "roots": self.roots(),
+        return {"count": len(rows), "models": top(models), "loras": top(loras), "tags": top(tags),
+                "roots": [] if fixed_only else self.roots(),
                 "fts": self.fts}

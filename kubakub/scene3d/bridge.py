@@ -56,6 +56,19 @@ def _in_comfy_folders(path) -> bool:
     return any(real == r or real.startswith(r + os.sep) for r in (os.path.normcase(os.path.realpath(x)) for x in roots if x))
 
 
+def _installed_blender(exe) -> bool:
+    """A Blender this computer's owner chose: in Program Files (only an administrator writes there), the one in
+    kubakub.ini, or the one on PATH. Links are followed first."""
+    real = os.path.normcase(os.path.realpath(exe))
+    for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")) if os.name == "nt" else ():
+        if root and real.startswith(os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep):
+            return True
+    own = kst.get("blender", "").strip().strip('"')
+    if own and os.path.isdir(own):
+        own = os.path.join(own, "blender.exe" if os.name == "nt" else "blender")
+    return any(p and os.path.normcase(os.path.realpath(p)) == real for p in (own, shutil.which("blender")))
+
+
 def find_blender(explicit: str = "") -> str:
     """Explicit path, setting blender (kubakub.ini), the newest 'Blender Foundation' install, or blender on PATH."""
     for i, cand in enumerate((explicit.strip().strip('"'), kst.get("blender", "").strip().strip('"'))):
@@ -78,6 +91,9 @@ def find_blender(explicit: str = "") -> str:
             if os.path.isdir(cand):
                 cand = os.path.join(cand, "blender.exe" if os.name == "nt" else "blender")
             if os.path.isfile(cand):
+                if i == 0 and not _installed_blender(cand):
+                    raise ValueError(f"blender_path: '{cand}' is not an installed Blender (in Program Files or on PATH). "
+                                     "Leave the field empty, or set  blender = ...  in kubakub.ini [settings].")
                 return cand
             raise FileNotFoundError(f"Blender not found at {cand}")
     roots = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", ""),
@@ -279,7 +295,7 @@ def export(path: str, cache_root: str, camera: str = "", width: int = 0, height:
         raise
 
 
-def run_blender_script(exe, script, args, timeout, autoexec=True):
+def run_blender_script(exe, script, args, timeout, autoexec=False):
     """Blender in background mode, once: `script` with `args` after "--" -> subprocess.CompletedProcess (stdout and
     stderr as text). autoexec False: the file's own Python scripts never run. subprocess.TimeoutExpired when it takes
     longer than `timeout` s. No window on Windows."""
@@ -502,7 +518,7 @@ def worker_idle_s():
 class _Worker:
     def __init__(self, exe):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        self.proc = subprocess.Popen([exe, "-b", "--factory-startup", "--python", SCRIPT, "--", "--serve",
+        self.proc = subprocess.Popen([exe, "-b", "--factory-startup", "--disable-autoexec", "--python", SCRIPT, "--", "--serve",
                                       "--idle", str(worker_idle_s())],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=flags)

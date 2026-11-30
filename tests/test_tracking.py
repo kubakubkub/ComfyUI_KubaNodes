@@ -321,6 +321,60 @@ try:
         check("director follow: the window moves it as the render does (node)", run.returncode == 0 and json.loads(run.stdout) == pyv,
               (run.stderr or run.stdout)[-300:] + " vs " + str(pyv)[:200])
 
+    # --- a workflow cannot choose a file outside the model folders, or run code from a model -------
+    real_dirs = tk.model_dirs
+    mdir, outside = os.path.join(TMP, "models", "yolo"), os.path.join(TMP, "outside")
+    os.makedirs(mdir)
+    bs = chr(92)
+    for kind, ext in (("yolo", ".pt"), ("dino", ".pth"), ("sam2", ".pt")):
+        for where in (outside, os.path.join(mdir, "mine")):
+            open(where + ext, "w").close()
+        tk.model_dirs = lambda k: [mdir]
+        try:
+            bad = {"full path": outside + ext, "parent folder": "../../outside" + ext,
+                   "parent folder (windows)": f"..{bs}..{bs}outside" + ext, "network share": f"{bs}{bs}server{bs}share{bs}x" + ext,
+                   "network share (/)": "//server/share/x" + ext, "drive": "C:outside" + ext, "other type": "mine.txt"}
+            took = []
+            for label, name in bad.items():
+                try:
+                    took.append(f"{label}: {tk.model_path(kind, name)}")
+                except ValueError:
+                    pass
+            check(f"{kind}: only a file name in the model folders is taken", not took, str(took))
+            check(f"{kind}: a model in the folder is found by its name", tk.model_path(kind, "mine" + ext) == os.path.join(mdir, "mine" + ext))
+        finally:
+            tk.model_dirs = real_dirs
+
+    class Marker:                              # what a bad model file does: here it would only make a folder
+        def __init__(self, path):
+            self.path = path
+
+        def __reduce__(self):
+            return os.mkdir, (self.path,)
+    mark = os.path.join(TMP, "code_ran")
+    torch.save({"model": Marker(mark)}, os.path.join(mdir, "bad.pt"))
+    torch.load(os.path.join(mdir, "bad.pt"), weights_only=False)
+    check("the test file does run code when it is loaded the plain way", os.path.isdir(mark))
+    os.rmdir(mark)
+    try:
+        import ultralytics  # noqa: F401
+    except ImportError:
+        print("skip YOLO safe loading: ultralytics is not installed")
+    else:
+        tk._quiet_ultralytics()
+        from ultralytics.nn import tasks
+        before = tasks.SAFE_LOAD
+        try:
+            tk._load_yolo(os.path.join(mdir, "bad.pt"))
+            refused = False
+        except Exception:  # noqa: BLE001
+            refused = True
+        check("YOLO: code in a model file never runs, the file is refused", refused and not os.path.exists(mark))
+        check("YOLO: the safe loading switch is put back for other packs", tasks.SAFE_LOAD == before)
+    src = open(tk.__file__, encoding="utf-8").read()
+    check("no unsafe torch.load in the tracker", "weights_only=False" not in src and src.count("torch.load(") == src.count("weights_only=True)"))
+    check("Grounding DINO: no config (Python) is read from the models folder", ".cfg.py" not in src)
+
     # --- the model finders, offline --------------------------------------------------------------
     yolo = tk.list_models("yolo")
     sam2 = tk.list_models("sam2")

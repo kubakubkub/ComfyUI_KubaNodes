@@ -56,8 +56,31 @@ with tempfile.TemporaryDirectory() as tmp:
     other = os.path.join(tmp, "calc.exe")
     for f in (exe, other):
         open(f, "wb").close()
-    step("blender_path: blender itself is taken", bridge.find_blender(exe) == exe)
-    step("blender_path: the folder that holds it is taken", bridge.find_blender(tmp) == exe)
+    get, which = bridge.kst.get, bridge.shutil.which
+    ini = {"blender": ""}
+    bridge.kst.get = lambda key, default="": ini.get(key, default)
+    bridge.shutil.which = lambda name: None
+    step("blender_path: a blender.exe in any other folder is refused (it can come from a stranger's workflow)",
+         "not an installed Blender" in raises(bridge.find_blender, exe)
+         and "not an installed Blender" in raises(bridge.find_blender, tmp))
+    bridge.shutil.which = lambda name: exe
+    step("blender_path: the one on PATH is taken", bridge.find_blender(exe) == exe and bridge.find_blender(tmp) == exe)
+    bridge.shutil.which = lambda name: None
+    ini["blender"] = exe
+    step("blender_path: the one of kubakub.ini is taken, by the node and by itself",
+         bridge.find_blender(exe) == exe and bridge.find_blender("") == exe)
+    ini["blender"] = ""
+    if os.name == "nt":
+        pf = os.environ.get("ProgramFiles", "")
+        os.environ["ProgramFiles"] = tmp
+        step("blender_path: an installed one (Program Files) is taken", bridge.find_blender(exe) == exe)
+        os.environ["ProgramFiles"] = tmp[:-1]
+        step("blender_path: a folder that only starts like Program Files is not", bool(raises(bridge.find_blender, exe)))
+        os.environ["ProgramFiles"] = pf
+    bridge.kst.get, bridge.shutil.which = get, which
+    import inspect
+    step("Blender never runs scripts stored in a file", inspect.signature(bridge.run_blender_script).parameters["autoexec"].default is False
+         and '"--disable-autoexec", "--python", SCRIPT, "--", "--serve"' in inspect.getsource(bridge._Worker))
     step("blender_path: another program is refused", "is not blender" in raises(bridge.find_blender, other))
     step("blender_path: a network path is refused", "network path" in raises(bridge.find_blender, r"\\server\share\blender.exe"))
 

@@ -84,8 +84,24 @@ def thumb(path: str, out: str, size: int = 320) -> bool:
     return False
 
 
+_FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "CF-Ray")
+
+
 def _local(request) -> bool:
+    """The request comes from this computer. A tunnel or proxy (cloudflared, as in the Colab notebook) also connects
+    from 127.0.0.1, so the address alone is not enough: no with --listen, and no when it was passed on."""
+    from ... import settings
+    if settings.reachable_from_outside() or any(h in request.headers for h in _FORWARDED):
+        return False
     return (request.remote or "") in ("127.0.0.1", "::1", "localhost")
+
+
+def _shown(r, own: bool):
+    """A row as this request may see it: everything on this computer; from elsewhere only a file in ComfyUI's own
+    folders, without its path. Else None."""
+    if not r or own:
+        return r
+    return dict(r, path=r["name"]) if _library().is_fixed(r["path"]) else None
 
 
 def _register_routes():
@@ -107,37 +123,43 @@ def _register_routes():
         except ValueError:
             return -1
 
+    async def row_of(request, fid):
+        """The stored row (with its real path) when this request may see it, else None."""
+        r = await run(_library().row, fid)
+        return r if _shown(r, _local(request)) else None
+
     async def search(request):
-        q = request.rel_url.query
+        q, own = request.rel_url.query, _local(request)
         try:
             res = await run(lambda: _library().search(q.get("q", ""), q.get("kind", ""), q.get("model", ""),
                                                       q.get("lora", ""), q.get("tag", ""), q.get("sort", "newest"),
-                                                      min(int(q.get("limit", 120)), 500), int(q.get("offset", 0))))
-            return web.json_response(res)
+                                                      max(0, min(int(q.get("limit", 120)), 500)), int(q.get("offset", 0)),
+                                                      fixed_only=not own))
+            return web.json_response(dict(res, items=[_shown(r, own) for r in res["items"]]))
         except Exception as e:  # noqa: BLE001
             log.exception("[KUBA library] search failed")
             return fail(e)
 
     async def facets(request):
         try:
-            return web.json_response(await run(_library().facets))
+            return web.json_response(await run(_library().facets, not _local(request)))
         except Exception as e:  # noqa: BLE001
             return fail(e)
 
     async def item(request):
-        r = await run(_library().row, ident(request))
+        r = _shown(await run(_library().row, ident(request)), _local(request))
         return web.json_response(r) if r else fail("not in the library", 404)
 
     async def workflow(request):
-        r = await run(_library().row, ident(request))
-        if not r or not os.path.isfile(r["path"]):
+        r = await row_of(request, ident(request))
+        if not r or not os.path.isfile(r["path"]) or not _library().allowed(r["path"]):
             return fail("not in the library", 404)
         wf = await run(lib.workflow_of, r["path"])
         return web.json_response(wf) if wf else fail("this file carries no workflow", 404)
 
     async def thumbnail(request):
         L = _library()
-        r = await run(L.row, ident(request))
+        r = await row_of(request, ident(request))
         if not r or not os.path.isfile(r["path"]) or not L.allowed(r["path"]):
             return fail("not in the library", 404)
         out = os.path.join(_thumb_dir(), f"{r['id']}_{int(r['mtime'] or 0)}_{r['size']}.webp")
@@ -147,7 +169,7 @@ def _register_routes():
 
     async def file(request):
         L = _library()
-        r = await run(L.row, ident(request))
+        r = await row_of(request, ident(request))
         if not r or not os.path.isfile(r["path"]) or not L.allowed(r["path"]):
             return fail("not in the library", 404)
         return web.FileResponse(r["path"])
@@ -155,7 +177,7 @@ def _register_routes():
     async def add(request):
         try:
             body = await request.json()
-            L = _library()
+            L, own = _library(), _local(request)
             tags = [str(t) for t in body.get("tags") or [] if t][:8]
             paths = []
             for s in body.get("sources") or []:
@@ -183,7 +205,7 @@ def _register_routes():
                         i = None
                     if i is not None:
                         ids.append(i)
-                return {"ids": ids, "new": new, "items": [L.row(i) for i in ids]}
+                return {"ids": ids, "new": new, "items": [_shown(L.row(i), own) for i in ids]}
             return web.json_response(await run(work))
         except Exception as e:  # noqa: BLE001
             log.exception("[KUBA library] add failed")
@@ -191,7 +213,7 @@ def _register_routes():
 
     async def folder(request):
         if not _local(request):
-            return fail("folders can be added only from this computer", 403)
+            return fail("folders can be added only from this computer, and not while ComfyUI runs with --listen", 403)
         try:
             body = await request.json()
             L = _library()
@@ -210,6 +232,8 @@ def _register_routes():
             return fail(e)
 
     async def forget(request):
+        if not _local(request):
+            return fail("only from this computer", 403)
         try:
             body = await request.json()
             return web.json_response({"removed": await run(_library().remove_root, str(body.get("path") or ""))})
@@ -220,8 +244,8 @@ def _register_routes():
         try:
             body = await request.json()
             L = _library()
-            r = await run(L.row, int(body.get("id", -1)))
-            if not r or not os.path.isfile(r["path"]):
+            r = await row_of(request, int(body.get("id", -1)))
+            if not r or not os.path.isfile(r["path"]) or not L.allowed(r["path"]):
                 return fail("not in the library", 404)
             if r["source"]:
                 return web.json_response({"source": r["source"]})
@@ -267,8 +291,11 @@ def _register_routes():
     async def tag(request):
         try:
             body = await request.json()
-            await run(_library().tag, int(body.get("id", -1)), str(body.get("tag") or "").strip(), bool(body.get("on", True)))
-            return web.json_response(await run(_library().row, int(body.get("id", -1))) or {})
+            fid = int(body.get("id", -1))
+            if not await row_of(request, fid):
+                return fail("not in the library", 404)
+            await run(_library().tag, fid, str(body.get("tag") or "").strip(), bool(body.get("on", True)))
+            return web.json_response(_shown(await run(_library().row, fid), _local(request)) or {})
         except Exception as e:  # noqa: BLE001
             return fail(e)
 

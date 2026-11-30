@@ -4,6 +4,31 @@ Newest first. The numbered versions (0.1.1 and later) are the published ones, wr
 The dated entries below them are working notes from before the first release: file names and node names in them
 may have changed since.
 
+## 0.7.6 (not released yet)
+
+A security update. Please update, above all if you run workflows from other people or open ComfyUI to other computers.
+
+- **Tracker:** a model is picked only by its file name in the model folders. YOLO models are opened with ultralytics'
+  restricted loader (tested with 8.4.189, needs torch 2.6 or newer; if it is missing, the tracker says what to
+  update). Some custom YOLO models may be refused. Grounding DINO weights are loaded as plain weights, with the
+  config of the installed package.
+- **Library:** with `--listen` or through a tunnel or proxy, only files in ComfyUI's input, output and temp folders
+  are shown, without their paths. Adding or removing a folder and *show in folder* work only on this computer.
+- **Scene render:** `blender.exe` picks one of the installed Blenders (Program Files or PATH), or the one set in
+  kubakub.ini. Set `blender = ...` there for a Blender in another folder. Blender always starts with its scripts off.
+- **Load images from a folder:** `skip_existing_in` takes no network path, like the other path fields (map the share
+  to a drive letter).
+- **Regions to svg / pdf / dxf:** the file name always stays inside the output folder. Characters that do not work
+  in a file name become `_`.
+- Tests for all of this in `test_tracking.py`, `test_library.py`, `test_save_paths.py` and `test_mask_files.py`.
+
+New:
+
+- **kubakub regions to mask files:** saves regions as named PNG masks (one per region or per group), two ID maps
+  with their lists of colours, and a `regions.json`, for After Effects, Houdini or TouchDesigner. Every run writes
+  a new numbered folder. Regions from matrix / masks and regions from id renders read the files back. Example
+  `regions_to_mask_files.json`, described in [docs/regions.md](docs/regions.md).
+
 ## 0.7.5 (2026-11-19)
 
 The shelf takes folders and gets a library.

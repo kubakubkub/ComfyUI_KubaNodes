@@ -90,7 +90,7 @@ class LoadImagesFromDirWithNames:
         skip = str(kwargs.get("skip_existing_in", "") or "").strip()
         if skip:
             h.update(b"|skip|")
-            if os.path.isdir(skip):
+            if not skip.strip('"').replace("/", "\\").startswith("\\\\") and os.path.isdir(skip):
                 try:
                     names = sorted(f for f in os.listdir(skip) if f.lower().endswith(".glb"))
                 except OSError:
@@ -166,6 +166,7 @@ class LoadImagesFromDirWithNames:
             raise FileNotFoundError(f"No images match filter '{name_filter}' in '{directory}'")
 
         # Skip already processed: check if .glb exists in output folder
+        save_paths.local(skip_existing_in)
         if skip_existing_in.strip() and os.path.isdir(skip_existing_in.strip()):
             out_dir = skip_existing_in.strip()
             filtered = []

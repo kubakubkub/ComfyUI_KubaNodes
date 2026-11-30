@@ -254,8 +254,9 @@ class KUBA_SceneRender(io.ComfyNode):
                                         "scene.json into (for Houdini / After Effects). Empty = only ComfyUI's cache."),
                 io.String.Input("blender_path", display_name="blender.exe (empty = found)", default="", optional=True,
                                 advanced=True,
-                                tooltip="blender.exe or its folder. Empty: the blender setting in kubakub.ini or the newest "
-                                        "C:\\Program Files\\Blender Foundation install."),
+                                tooltip="Picks one of your installed Blenders: blender.exe or its folder in Program Files. "
+                                        "Empty: the blender setting in kubakub.ini or the newest install. A Blender "
+                                        "elsewhere (a zip version): set it in kubakub.ini."),
                 io.Float.Input("unit_scale", display_name="units to metres (0 = auto)", advanced=True, default=0.0, min=0.0, max=10000.0, step=0.001, optional=True,
                                tooltip="Multiplies the model (and the camera position) into metres, e.g. 0.01 "
                                        "for a file in cm. 0 = auto: a model over 300 units across is read as cm "

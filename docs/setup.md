@@ -64,9 +64,9 @@ Other systems are untested.
 | imageio | EXR ID maps in regions from id maps | PNG ID maps still work |
 | trimesh | mesh to field | that node only |
 | onnxruntime | onnx style transfer | that node only |
-| ultralytics | tracker: people and things (yolo), outlines | those finders only; the other finders still work |
+| ultralytics (tested with 8.4.189) and torch 2.6 or newer | tracker: people and things (yolo), outlines | those finders only; the other finders still work |
 | mediapipe | tracker: body, hands and face points | those finders only |
-| **Blender 4.2 or newer** (found in Program Files or on PATH; else `blender = ...` in kubakub.ini or the blender_path input) | scene render, light layers, relight | the 3D scene nodes and light layers |
+| **Blender 4.2 or newer** (found in Program Files or on PATH; else `blender = ...` in kubakub.ini) | scene render, light layers, relight | the 3D scene nodes and light layers |
 | **ffmpeg** (imageio-ffmpeg or on PATH) | video layers, director sequence export, kubakub export | video in the director and exports |
 
 At startup the console prints `[Kub] N nodes from M modules` and, only when something is missing, one line per

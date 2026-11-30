@@ -409,7 +409,7 @@ def read_via_blender(path):
         dst = os.path.join(d, "exr.npz")
         with open(script, "w", encoding="utf-8") as fh:
             fh.write(_BLENDER_SCRIPT)
-        r = subprocess.run([exe, "-b", "--factory-startup", "--python", script, "--", path, dst],
+        r = subprocess.run([exe, "-b", "--factory-startup", "--disable-autoexec", "--python", script, "--", path, dst],
                            capture_output=True, text=True, timeout=600)
         if not os.path.isfile(dst):
             raise RuntimeError("Blender could not read the EXR: " + (r.stdout + r.stderr)[-800:])

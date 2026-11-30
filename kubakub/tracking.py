@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 
 import cv2
@@ -199,8 +200,12 @@ def model_dirs(kind):
                                             "sam2": ["sam2", "RMBG/sam2"], "dino": ["grounding-dino", "RMBG/grounding-dino"]}[kind]]
 
 
+def _model_ext(kind):
+    return {"yolo": (".pt",), "dino": (".safetensors", ".pth")}.get(kind, (".safetensors", ".pt"))
+
+
 def list_models(kind):
-    ext = {"yolo": (".pt",), "dino": (".safetensors", ".pth")}.get(kind, (".safetensors", ".pt"))
+    ext = _model_ext(kind)
     out = []
     for d in model_dirs(kind):
         if os.path.isdir(d):
@@ -212,7 +217,12 @@ def list_models(kind):
 
 
 def model_path(kind, name):
-    """The file of a model name (empty or not found = the first one on disk)."""
+    """The file of a model name (empty or not found = the first one on disk). The name comes from the workflow, so it
+    is only ever a file name in the model folders: never a path, a drive or a network share."""
+    name = str(name or "").strip()
+    if name and (re.search(r'[\\/:\x00]', name) or not name.lower().endswith(_model_ext(kind))):
+        raise ValueError(f"tracker: '{name}' is not the name of a {kind} model. Put the file into "
+                         f"models/{os.path.basename(model_dirs(kind)[0])} and pick it in the list.")
     have = list_models(kind)
     for pick in ([name] if name else []) + have:
         for d in model_dirs(kind):
@@ -239,12 +249,31 @@ def _quiet_ultralytics():
         pass
 
 
+_YOLO_LOCK = threading.Lock()
+
+
+def _load_yolo(path):
+    """A YOLO model read by ultralytics' restricted loader: a .pt is a pickle, and a plain load runs code stored in
+    it. Never falls back to the plain load. The switch is set for this load only, other packs keep their own."""
+    from ultralytics import YOLO
+    from ultralytics.nn import tasks
+    safe = getattr(tasks, "_SafeLoad", None)
+    if not getattr(safe, "SUPPORTED", False) or not hasattr(tasks, "SAFE_LOAD"):
+        raise ValueError("tracker: the installed ultralytics or torch cannot open YOLO models safely. Update "
+                         "ultralytics (tested with 8.4.189) and use torch 2.6 or newer. The other finders still work.")
+    with _YOLO_LOCK:
+        before, tasks.SAFE_LOAD = tasks.SAFE_LOAD, True
+        try:
+            return YOLO(path)
+        finally:
+            tasks.SAFE_LOAD = before
+
+
 class YoloFinder:
     def __init__(self, s, area):
         _quiet_ultralytics()
-        from ultralytics import YOLO
         self.path = model_path("yolo", s.get("model", ""))
-        self.model = YOLO(self.path)
+        self.model = _load_yolo(self.path)
         names = self.model.names
         want = [str(c).lower() for c in s.get("classes") or [] if str(c).strip()]
         self.classes = None if not want or "any" in want else [i for i, n in names.items() if n.lower() in want]
@@ -371,11 +400,8 @@ class DinoFinder:
         from groundingdino.util.utils import clean_state_dict
         path = model_path("dino", s.get("model", ""))
         big = "swinb" in os.path.basename(path).lower()
-        cfg = next((os.path.join(d, n) for d in model_dirs("dino") for n in (["GroundingDINO_SwinB.cfg.py"] if big else ["GroundingDINO_SwinT_OGC.cfg.py"])
-                    if os.path.isfile(os.path.join(d, n))), None)
-        if cfg is None:
-            import groundingdino
-            cfg = os.path.join(os.path.dirname(groundingdino.__file__), "config", "GroundingDINO_SwinB_cfg.py" if big else "GroundingDINO_SwinT_OGC.py")
+        import groundingdino                             # a config is Python that runs: only the package's own one
+        cfg = os.path.join(os.path.dirname(groundingdino.__file__), "config", "GroundingDINO_SwinB_cfg.py" if big else "GroundingDINO_SwinT_OGC.py")
         from transformers import BertModel
         if not hasattr(BertModel, "get_head_mask"):    # transformers 5 dropped it; Grounding DINO's wrapper still asks
             BertModel.get_head_mask = lambda self, head_mask, n, is_attention_chunked=False: [None] * n if head_mask is None else head_mask
@@ -388,7 +414,7 @@ class DinoFinder:
             from safetensors.torch import load_file
             sd = load_file(path)
         else:
-            sd = torch.load(path, map_location="cpu", weights_only=False)
+            sd = torch.load(path, map_location="cpu", weights_only=True)
             sd = sd.get("model", sd)
         m.load_state_dict(clean_state_dict(sd), strict=False)
         bert = getattr(m, "bert", None)                  # transformers 5: the third argument is a dtype now, not a device
