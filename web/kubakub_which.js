@@ -12,7 +12,7 @@ const HERE = new URL(".", import.meta.url).href;
 const ORANGE = "#f18a58", LAV = "#a187b7";
 // node -> its 'which regions' widget
 const FIELDS = { KUBA_Shader: "only", KUBA_RegionSampler: "only", KUBA_RegionVideoSampler: "only", KUBA_Versions: "only",
-  KUBA_MaskField: "select", KUBA_RegionsMask: "select", KUBA_ScenePieces: "selection", KUBA_RegionsToVector: "select",
+  KUBA_MaskField: "select", KUBA_RegionsMask: "select", KUBA_ScenePieces: "selection", KUBA_RegionsToVector: "select", KUBA_RegionsToMaskFiles: "select",
   KUBA_RegionPrompt: "which" };
 const PLAN = { KUBA_RegionPlan: "rules" };            // here the choice becomes a [section] of the rules
 const ALL = { KUBA_MaskField: "*", KUBA_RegionsMask: "*" };   // what 'every region' is written as ("" elsewhere)

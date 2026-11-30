@@ -17,6 +17,7 @@ _MODULES = [                        # nodes/<menu group>/<module>
     "nodes.project.nodes_sample",
     "nodes.regions.nodes_sources",
     "nodes.regions.nodes_vector",
+    "nodes.regions.nodes_mask_files",
     "nodes.regions.nodes_canvas",
     "nodes.regions.facade_mask_atlas_Kub",
     "nodes.masks.nodes_masks",

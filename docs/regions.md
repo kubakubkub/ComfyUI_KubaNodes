@@ -272,7 +272,7 @@ among the others.
 
 **pick regions.** Under the `which regions` field of this node, and of every other node that has
 the field (shader, region sampler, region video sampler, versions, mask field, scene pieces,
-regions to svg / pdf / dxf), there is a button. It opens a list of what the connected regions
+regions to svg / pdf / dxf, regions to mask files), there is a button. It opens a list of what the connected regions
 hold: their groups (windows, columns ...), their floors and sections, and single regions by name,
 each with the number of regions. A click writes the text into the field. Within a row any
 choice counts (windows or columns); across rows all of them (windows on floor 1). In kubakub
@@ -337,3 +337,43 @@ while `width_mm` is 0. `corner_deg`, `spur_px` and `kerf_mm` are advanced inputs
 Tested: a mask-folder atlas, 75 regions -> 223 paths in 5 layers (traced area = pixel
 area for every region); festival line layers as centerlines over 40 x 27 m.
 Example `example_workflows/regions_to_vector.json`; test `tests/test_vector.py`.
+
+## kubakub regions to mask files
+
+Your regions as files for After Effects, Houdini or TouchDesigner. Every run makes a new numbered folder, so an
+earlier export is never overwritten:
+
+```
+output/kuba_masks/regions_00001/
+    masks/Windows/W_F1_01.png     white on black, full size, one folder per group
+    ids_elements.png + .txt       ID map: every region in its own flat colour, and the list of colours
+    ids_group.png + .txt          the same for the groups
+    regions.json                  name, group, file, colours, box, area and tags of every region
+```
+
+| input | default | what it does |
+|---|---|---|
+| regions | | From any kubakub regions node. |
+| which regions | empty | The regions that are saved (with the **pick regions** button). Empty = all. |
+| one_png_per | region | `region`: one PNG per region. `group`: one PNG per group (`masks/Windows.png`), e.g. all windows as one matte. The ID maps hold both either way. |
+| folder | empty | A folder name inside ComfyUI's output folder. Empty = output/kuba_masks. |
+
+| output | |
+|---|---|
+| id_map | The ID map of the regions as a picture. |
+| mask_folder | The `masks` folder, for `mask_folder` of regions from matrix / masks. |
+| folder | The numbered folder, for `folder` of regions from id renders. |
+| report | What was written and where. Regions without any pixels are left out and named here. |
+
+- **After Effects:** use a mask PNG as a luma matte. The PNGs have no transparency.
+- **Houdini, TouchDesigner:** the colours in the `.txt` files are the exact values in the PNG (`W_F1_01 #40f0a8`), so
+  load the ID map without a colour conversion (raw) and without filtering.
+- The edges are hard: a pixel belongs to one region. Regions do not overlap, so a window is cut out of its wall.
+- File names come from the region names. Spaces and other characters that do not work in a file name become `_`;
+  `regions.json` keeps the original name under `region`.
+- **Back into ComfyUI:** in regions from matrix / masks, choose *mask_folder* and group by *folder* (for
+  `one_png_per = group`, group by *stem*). In regions from id renders the defaults work. They number the separate
+  parts of one region; empty `split_parts` to keep it whole. Both nodes merge regions smaller than
+  `min_region_area` into a neighbour; set it to 0 to keep them.
+
+Example `example_workflows/regions_to_mask_files.json`; test `tests/test_mask_files.py`.
