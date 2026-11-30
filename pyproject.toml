@@ -21,4 +21,4 @@ PublisherId = "kubakub"
 DisplayName = "kubakub nodes"
 Icon = "https://raw.githubusercontent.com/kubakubkub/ComfyUI_KubaNodes/main/docs/images/icon.png"   # 400x400, the registry allows up to 800x400
 includes = []
-"requires-comfyui" = ">=0.37.0"                   # keep in step with kub_env.MIN_COMFYUI and README "Requirements"
+"requires-comfyui" = ">=0.37.0"                   # keep in step with kub_env.MIN_COMFYUI, README "Install" and docs/setup.md

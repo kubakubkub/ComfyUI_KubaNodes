@@ -1,7 +1,7 @@
 """Startup self-check of the Kub nodes: what this install lacks, printed once next to the [Kub] line.
 
 Cheap and silent when everything is there: optional packages are looked up with find_spec (never imported), Blender
-and ffmpeg are only located (never started), no network. Keep OPTIONAL in step with README "Requirements".
+and ffmpeg are only located (never started), no network. Keep OPTIONAL in step with docs/setup.md "Requirements".
 """
 
 import importlib.util

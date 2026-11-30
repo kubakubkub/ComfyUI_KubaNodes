@@ -20,6 +20,9 @@ The shelf takes folders and gets a library.
   prompt, load workflow, to shelf, show in folder, tags.
 - **Timeline upload route:** an optional `folder` field puts the file into `input/kuba_director/<folder>`.
 - Tests: `tests/test_library.py` (new), `tests/test_shelf_js.py` (folder walk, batches, history).
+- **README:** rewritten around what you can do, with new pictures. The node list, the shelf guide, and the setup,
+  requirements and cache tables are now in `docs/nodes.md`, `docs/shelf.md` and `docs/setup.md`, the credits in
+  `CREDITS.md`.
 
 ## 0.7.4 (2026-11-09)
 
