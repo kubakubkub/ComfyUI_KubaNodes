@@ -160,12 +160,54 @@ two = torch.zeros(2, 4, 4)
 two[0], two[1, :2] = 1.0, 4.0
 dp = sp.depth_pictures(two)
 check("one depth range for all frames, near = white, nothing = black", float(dp[0].min()) == 1 and float(dp[1].max()) == 0)
+film = torch.linspace(2, 8, 4000).reshape(1, 40, 100).repeat(40, 1, 1)        # a room, 2 to 8 away ...
+film[:4] = torch.linspace(0.06, 0.6, 4000).reshape(1, 40, 100)                # ... and 4 of the 40 frames very close
+dp = sp.depth_pictures(film)
+spread = (lambda x: float(x.quantile(0.95) - x.quantile(0.05)))
+inv = 1 / film
+lo, hi = np.quantile(inv.numpy(), [0.02, 0.98])
+check("a short close-up does not make the room black", spread(dp[10]) > 3 * spread((inv[10] - lo) / (hi - lo)) and float(dp[10].median()) > 0.1,
+      f"grey range {spread(dp[10]):.2f}, with 1 / distance {spread((inv[10] - lo) / (hi - lo)):.2f}, middle {float(dp[10].median()):.2f}")
+check("the close-up keeps its detail, nearer is never darker", spread(dp[0]) > 0.1 and float(dp[0].min()) > float(dp[10].max()) and bool((dp[10].flatten().diff() <= 0).all()))
+check("the same distance is the same grey in every frame", torch.equal(dp[10], dp[39]))
+check("only one distance, or nothing: no error", float(sp.depth_pictures(torch.full((1, 4, 4), 3.0)).min()) == 1 and float(sp.depth_pictures(torch.zeros(1, 4, 4)).max()) == 0)
 v, size = sp.first_view(g["xyz"])
 check("the first view sees the whole sample", 0.05 < float((sp.render(g, v, 160, 90)[1] > 0.5).float().mean()) < 0.95, f"size {size:.2f}")
 
 # ---- the same camera in ComfyUI's own words
 q = sp.camera_info({"p": [1, 2, 3], "yaw": 90.0, "pitch": 0.0}, 60)
 check("camera_info looks the same way", np.allclose([q["target"][k] for k in "xyz"], [2, 2, 3]) and abs(abs(q["quaternion"]["y"]) - math.sqrt(0.5)) < 1e-6)
+
+# ---- level: the cameras are turned, never the splats
+LEV = (-23.5, 12.0)
+T = sp.upright(LEV)
+check("level is a rotation", np.allclose(T @ T.T, np.eye(3)) and abs(np.linalg.det(T) - 1) < 1e-12 and np.allclose(sp.upright((0, 0)), np.eye(3)))
+room, rviews = sp.sample(0.05)
+back = torch.tensor(np.diag([1.0, -1, -1]) @ T.T @ np.diag([1.0, -1, -1]), dtype=torch.float32)       # in the splats' frame
+from scipy.spatial.transform import Rotation  # noqa: E402
+qx = Rotation.from_matrix(back.numpy()).as_quat()
+tilted = {**room, "xyz": room["xyz"] @ back.T, "rot": torch.tensor([[qx[3], qx[0], qx[1], qx[2]]], dtype=torch.float32).repeat(len(room["xyz"]), 1)}
+a = sp.render(room, rviews[2], 160, 90)[0]
+b = sp.render(tilted, rviews[2], 160, 90, level=LEV)[0]
+check("a tilted room set level looks like the straight one", float((a - b).abs().mean()) < 0.01, f"{float((a - b).abs().mean()):.4f}")
+check("without level it does not", float((a - sp.render(tilted, rviews[2], 160, 90)[0]).abs().mean()) > 0.05)
+sh = torch.zeros(len(room["xyz"]), 16, 3)
+sh[:, 0] = room["sh"][:, 0]
+sh[:, 1:] = torch.tensor(np.random.default_rng(2).normal(0, 0.2, (15, 3)), dtype=torch.float32)
+shiny = {**room, "sh": sh}
+cam = {"p": [0.2, 1.5, -1.0], "yaw": 0.0, "pitch": 10.0}
+now = sp.relevel(cam, (0, 0), (-20, 0))                         # no roll: exactly the same picture
+check("level keeps the colours by direction", float((sp.render(shiny, cam, 160, 90)[0] - sp.render(shiny, now, 160, 90, level=(-20, 0))[0]).abs().max()) < 0.01
+      and abs(now["pitch"] + 10) < 1e-6, f"pitch {now['pitch']:.3f}")
+keep = sp.relevel(sp.relevel({**V[1], "hold": 2.0}, (0, 0), LEV), LEV, (0, 0))
+check("level and back: the same view, its pause stays", np.allclose([*keep["p"], keep["yaw"], keep["pitch"]], [*V[1]["p"], V[1]["yaw"], V[1]["pitch"]]) and keep["hold"] == 2)
+eye, r_, u_, f_ = sp.pose(V[2], LEV)
+q = sp.camera_info(V[2], 60, LEV)
+m = Rotation.from_quat([q["quaternion"][k] for k in "xyzw"]).as_matrix()
+check("camera_info is for the splat as it came in, with the roll", np.allclose([q["position"][k] for k in "xyz"], eye) and np.allclose(m, np.stack([r_, u_, -f_], 1)))
+lv, lsize = sp.first_view(tilted["xyz"], LEV)
+check("the first view of a level splat is in front of it", float((sp.render(tilted, lv, 160, 90, level=LEV)[1] > 0.5).float().mean()) > 0.05 and lv["yaw"] == 0)
+check("the level is read and kept in range", sp.level_of('{"level":[-23.4,999]}') == (-23.4, 180) and all(sp.level_of(x) == (0, 0) for x in ("", "[]", {"level": 5}, {"level": [1]}, {"level": ["x", None]})))
 
 # ---- the live view flies the same path as the render (web/kubakub_splat_path.js, run with node)
 node = shutil.which("node")
@@ -180,7 +222,9 @@ if node:
            "const rec = " + json.dumps(recs) + ".map(r => ['smooth', 'linear'].map(e => { const f = recorded(r, e); "
            "return Array.from({ length: 41 }, (_, i) => { const c = f(i / 40); return [...c.p, c.yaw, c.pitch]; }); })); "
            "const times = flight(" + json.dumps(flat) + ", 'linear', 4, 10).times; "
-           "console.log(JSON.stringify({ out, rec, times }));")
+           "const poses = " + json.dumps([[v, l] for v in V for l in (LEV, (180, 0), (90, -45))]) + ".map(([v, l]) => { const c = relevel(v, [5, -7], l); "
+           "return [...c.p, c.yaw, c.pitch, ...pose(v, l).flat()]; }); "
+           "console.log(JSON.stringify({ out, rec, times, poses }));")
     with tempfile.TemporaryDirectory() as tmp:
         fn = os.path.join(tmp, "path.mjs")
         with open(fn, "w", encoding="utf-8") as fh:
@@ -192,6 +236,67 @@ if node:
     py = [[[[*c["p"], c["yaw"], c["pitch"]] for c in sp.replay(r, 41, e)] for e in ("smooth", "linear")] for r in recs]
     check("the live view replays the same recording", got is not None and np.allclose(np.array(got["rec"]), np.array(py), atol=1e-9))
     check("the live view knows when it comes to a view", got is not None and np.allclose(got["times"], [0, 0.4, 1]), str(got and got["times"]))
+    py = []
+    for v in V:
+        for lv in (LEV, (180, 0), (90, -45)):
+            c = sp.relevel(v, (5, -7), lv)
+            py.append([*c["p"], c["yaw"], c["pitch"], *np.concatenate(sp.pose(v, lv))])
+    check("the live view turns the cameras the same way", got is not None and np.allclose(np.array(got["poses"]), np.array(py), atol=1e-9))
+
+    # the floor and the place inside (web/kubakub_splat_find.js), from splats as the live view has them
+    def live(P, sc, turn=np.eye(3)):
+        """Round splats of the size sc at the world points P, turned: 12 numbers each, as preview_bytes makes them."""
+        out = np.zeros((len(P), 12), "<f4")
+        out[:, :3], out[:, 3] = np.asarray(P) @ turn.T, 0.95
+        out[:, 4] = out[:, 7] = out[:, 9] = sc * sc
+        return out.tobytes()
+
+    def shell(n, parts):
+        """Points on the sides of boxes (low corner, high corner)."""
+        P, rg = [], np.random.default_rng(4)
+        for lo, hi in parts:
+            lo, hi = np.array(lo, float), np.array(hi, float)
+            for c in range(3):
+                for end in (lo, hi):
+                    p = rg.uniform(lo, hi, (n, 3))
+                    p[:, c] = end[c]
+                    P.append(p)
+        return np.concatenate(P)
+
+    sample_w = room["xyz"].numpy() * [1, -1, -1]
+    house = shell(6000, [((4 * k, 0, 0), (4 * k + 4, 2.6, 5)) for k in range(5)])
+    figure = shell(4000, [((-0.5, 0, -0.4), (0.5, 6, 0.4)), ((-2, 4, -0.3), (2, 4.6, 0.3))])
+    few = shell(60, [((0, 0, 0), (4, 3, 4))])                      # six walls of a few large splats
+    wall = np.random.default_rng(6).uniform((0, 0, 0), (8, 5, 0.1), (20000, 3))
+    cases = {"sample": live(sample_w, 0.03), "tilted": live(sample_w, 0.03, T.T), "house": live(house, 0.05),
+             "figure": live(figure, 0.03), "few": live(few, 0.3), "wall": live(wall, 0.03), "empty": b""}
+    with tempfile.TemporaryDirectory() as tmp:
+        fn = os.path.join(tmp, "find.mjs")
+        with open(fn, "w", encoding="utf-8") as fh:
+            fh.write("import { readFileSync } from 'fs';\n" + open(os.path.join(ROOT, "web", "kubakub_splat_find.js"), encoding="utf-8").read()
+                     + open(os.path.join(ROOT, "web", "kubakub_splat_path.js"), encoding="utf-8").read()
+                     + "; const out = {}; for (const f of process.argv.slice(2)) { const b = readFileSync(f), d = new Float32Array(b.buffer, b.byteOffset, b.length / 4); "
+                       "const floor = findFloor(d, upright([0, 0])); out[f.split(/[\\\\/]/).pop()] = { floor, inside: findInside(d, upright(floor || [0, 0])) }; } "
+                       "console.log(JSON.stringify(out));")
+        for nm, data in cases.items():
+            with open(os.path.join(tmp, nm), "wb") as fh:
+                fh.write(data)
+        run = subprocess.run([node, fn, *(os.path.join(tmp, nm) for nm in cases)], capture_output=True, text=True, encoding="utf-8")
+    got = json.loads(run.stdout) if run.returncode == 0 else None
+    check("find: it runs", got is not None, run.stderr[:300])
+    if got:
+        check("find: a straight floor stays", np.allclose(got["sample"]["floor"], [0, 0], atol=0.3), str(got["sample"]["floor"]))
+        up = sp.upright(got["tilted"]["floor"] or (0, 0)) @ T.T @ np.array([0, 1, 0])
+        check("find: a tilted floor gets level", up[1] > math.cos(math.radians(0.5)), f"{got['tilted']['floor']}, {math.degrees(math.acos(min(1, up[1]))):.2f} degrees left")
+        check("find: a wall alone has no floor and no inside", got["wall"] == {"floor": None, "inside": None}, str(got["wall"]))
+        check("find: an empty splat is fine", got["empty"] == {"floor": None, "inside": None})
+        p = np.array((got["sample"]["inside"] or {"p": [9, 9, 9]})["p"])
+        check("find: inside the sample room", bool((p > [-1.8, 0.2, -3.8]).all() and (p < [1.8, 2.8, -0.2]).all()), str(p))
+        p = np.array((got["house"]["inside"] or {"p": [99, 9, 9]})["p"])
+        check("find: inside a long low house, not in a wall", bool((p > [0.3, 0.3, 0.3]).all() and (p < [19.7, 2.3, 4.7]).all()) and 0.3 < p[0] % 4 < 3.7, str(p))
+        check("find: a hollow figure is no place to be", got["figure"]["inside"] is None, str(got["figure"]["inside"]))
+        p = np.array((got["few"]["inside"] or {"p": [9, 9, 9]})["p"])
+        check("find: walls of few large splats have no holes", bool((p > 0.5).all() and (p < [3.5, 2.5, 3.5]).all()), str(p))
 else:
     print("skip the live view's path (node is not installed)")
 

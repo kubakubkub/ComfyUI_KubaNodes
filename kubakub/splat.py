@@ -197,24 +197,55 @@ def flip(v):
     return np.asarray(v, np.float64) * np.array([1.0, -1.0, -1.0])
 
 
-def camera_info(cam, fov):
-    """The camera as ComfyUI's camera_info (Render Splat, Preview Splat ...); fov over the shorter side."""
-    right, up, fwd = axes(cam)
+def level_of(raw):
+    """The saved level: degrees (around x, around z) that turn a tilted splat upright, (0, 0) = as it is."""
+    raw = _json(raw)
+    v = raw.get("level") if isinstance(raw, dict) else None
+    return (_num(v[0], 0.0, -180, 180), _num(v[1], 0.0, -180, 180)) if isinstance(v, list) and len(v) == 2 else (0.0, 0.0)
+
+
+def upright(level):
+    """The matrix from the file's world to the level one (around x first, then around z). The splats are never turned:
+    the cameras are, so the colours by direction stay right."""
+    a, b = (math.radians(v) for v in level)
+    ca, sa, cb, sb = math.cos(a), math.sin(a), math.cos(b), math.sin(b)
+    return np.array([[cb, -sb * ca, sb * sa], [sb, cb * ca, -cb * sa], [0.0, sa, ca]])
+
+
+def relevel(cam, old, new):
+    """The same place and direction, in the world of another level (a roll is lost); hold and pace stay."""
+    T = upright(new) @ upright(old).T
+    f = T @ axes(cam)[2]
+    return {**cam, "p": [float(c) for c in T @ np.asarray(cam["p"], np.float64)],
+            "yaw": math.degrees(math.atan2(f[0], -f[2])),
+            "pitch": min(89.0, max(-89.0, math.degrees(math.asin(min(1.0, max(-1.0, float(f[1])))))))}
+
+
+def pose(cam, level=(0.0, 0.0)):
+    """(position, right, up, forward) of a camera of the level world, in the file's world."""
+    T = upright(level)
+    return (np.asarray(cam["p"], np.float64) @ T, *(a @ T for a in axes(cam)))
+
+
+def camera_info(cam, fov, level=(0.0, 0.0)):
+    """The camera as ComfyUI's camera_info (Render Splat, Preview Splat ...), for the splat as it came in; fov over the
+    shorter side."""
+    eye, right, up, fwd = pose(cam, level)
     from scipy.spatial.transform import Rotation
     q = Rotation.from_matrix(np.stack([right, up, -fwd], 1)).as_quat()
     xyz = (lambda v: {k: float(c) for k, c in zip("xyz", v)})
-    return {"position": xyz(cam["p"]), "target": xyz(np.asarray(cam["p"]) + fwd),
+    return {"position": xyz(eye), "target": xyz(eye + fwd),
             "quaternion": {**xyz(q[:3]), "w": float(q[3])}, "fov": float(fov), "zoom": 1.0, "cameraType": "perspective"}
 
 
-def first_view(xyz):
+def first_view(xyz, level=(0.0, 0.0)):
     """(a view of the whole splat from the front, the scene's size); single far splats do not count."""
     if len(xyz) == 0:
         raise ValueError("splat flight: the splat is empty.")
     x = xyz[:: max(1, len(xyz) // 200_000)].float().cpu().numpy()
     lo, hi = np.quantile(x, 0.02, 0), np.quantile(x, 0.98, 0)
     size = max(float(np.linalg.norm(hi - lo)), 1e-4)
-    return {"p": [float(c) for c in flip((lo + hi) / 2) + np.array([0, 0, 1.3 * size])], "yaw": 0.0, "pitch": 0.0}, size
+    return {"p": [float(c) for c in upright(level) @ flip((lo + hi) / 2) + np.array([0, 0, 1.3 * size])], "yaw": 0.0, "pitch": 0.0}, size
 
 
 # ------------------------------------------------------------------------------------------ the renderer
@@ -246,14 +277,15 @@ def colours(sh, d):
     return ((B[:, :, None] * sh[:, :B.shape[1]]).sum(1) + 0.5).clamp_min(0)
 
 
-def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=1.0, stop=None):
+def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=1.0, stop=None,
+           level=(0.0, 0.0)):
     """One picture: (colour (H, W, 3), coverage (H, W), distance along the view (H, W), 0 = nothing there).
     g = {"xyz", "scale", "rot", "opacity", "sh"}, tensors on one device. Splats nearer than `near` are gone and fade
     in up to twice that. stop() is called between the steps (it may raise to cancel)."""
     dev = g["xyz"].device
-    right, up, fwd = axes(cam)
+    pos, right, up, fwd = pose(cam, level)
     R = torch.tensor(np.stack([flip(right), flip(-up), flip(fwd)]), dtype=torch.float32, device=dev)  # x right, y down, z ahead
-    eye = torch.tensor(flip(cam["p"]), dtype=torch.float32, device=dev)
+    eye = torch.tensor(flip(pos), dtype=torch.float32, device=dev)
     f = min(W, H) / 2 / math.tan(math.radians(fov) / 2)
     img = torch.zeros((H * W, 3), device=dev)
     dep = torch.zeros(H * W, device=dev)
@@ -325,18 +357,19 @@ def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=
 
 
 def depth_pictures(depth):
-    """Distances of all frames (N, H, W; 0 = nothing) -> near = white, far = black. One range for the whole flight
-    (1 / distance, 2 % cut off at both ends), so the depth does not pump from frame to frame."""
+    """Distances of all frames (N, H, W; 0 = nothing) -> near = white, far = black. One range for the whole flight,
+    so the depth does not pump from frame to frame: m / (m + distance), m = the middle distance, 2 % cut off at both
+    ends. Far away that goes like 1 / distance; near by it flattens, so a short close-up does not make the rest black."""
     hit = depth > 0
-    inv = torch.where(hit, 1 / depth.clamp_min(1e-6), torch.zeros_like(depth))
-    v = inv[hit]
+    v = depth[hit]
     if not len(v):
-        return inv
-    v = v[:: max(1, len(v) // 1_000_000)]
-    lo, hi = np.quantile(v.cpu().numpy(), [0.02, 0.98])
-    if hi - lo < 1e-9:
+        return torch.zeros_like(depth)
+    v = v[:: max(1, len(v) // 1_000_000)].cpu().numpy()
+    m = float(np.median(v))
+    lo, hi = np.quantile(m / (m + v), [0.02, 0.98])
+    if hi - lo < 1e-6:
         return hit.float()
-    return torch.where(hit, ((inv - float(lo)) / float(hi - lo)).clamp(0, 1), torch.zeros_like(inv))
+    return torch.where(hit, ((m / (m + depth) - float(lo)) / float(hi - lo)).clamp(0, 1), torch.zeros_like(depth))
 
 
 # ------------------------------------------------------------------------------------------ the sample

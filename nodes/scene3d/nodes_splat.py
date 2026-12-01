@@ -90,14 +90,14 @@ class KUBA_SplatFlight(io.ComfyNode):
             description=("Films a smooth camera flight through a gaussian splat, also from inside: up to a building, "
                          "through the door, into the room. On the node: drag to look around, Shift-drag to move, the "
                          "wheel (or W A S D, Q E) to fly; 'add view' saves where you are, and the flight goes through "
-                         "all views in order, with its own speed and pause for each; or 'record' a flight live. Load a .ply, .splat, .spz or .ksplat with Load 3D & Animation and "
+                         "all views in order, with its own speed and pause for each; or 'record' a flight live. 'go inside' starts in a room, 'level' sets a tilted scan straight. Load a .ply, .splat, .spz or .ksplat with Load 3D & Animation and "
                          "Get Splat. Also gives a depth video with one range for the whole flight, and the cameras. "
                          "Nothing connected: a sample room. No view saved: a slow move towards the splat."),
             is_output_node=True,                       # runs on its own, to see the splat on the node
             inputs=[
                 SplatType.Input("splat", optional=True,
-                                tooltip="A gaussian splat: from Get Splat, TripoSplat ... Upside down or tilted: put Transform "
-                                        "Splat in between."),
+                                tooltip="A gaussian splat: from Get Splat, TripoSplat ... Tilted or upside down: set it level on "
+                                        "the node (Transform Splat would change its colours a little)."),
                 io.String.Input("views", default="", tooltip="Set on the node; never typed."),
                 io.Float.Input("seconds", default=5.0, min=0.1, max=120.0, step=0.5, tooltip="How long the flight takes, pauses included. Recording sets it to the length you flew; "
                                        "change it to make that faster or slower."),
@@ -135,8 +135,13 @@ class KUBA_SplatFlight(io.ComfyNode):
             notes = ["nothing connected: the sample room"]
         else:
             g, notes = splats_of(splat)
-        first, size = sp.first_view(g["xyz"])
-        own = own or own_views(first, size)
+        level = sp.level_of(views)
+        first, size = sp.first_view(g["xyz"])            # as it came in; the live view turns these as below
+        meta = {"total": len(g["xyz"]), "size": size, "near": NEAR * size, "first": first,
+                "views": own or own_views(first, size), "sample": own is not None}
+        own = [sp.relevel(v, (0, 0), level) for v in own] if own else own_views(sp.first_view(g["xyz"], level)[0], size)
+        if any(level):
+            notes.append(f"level: turned by {level[0]:g} and {level[1]:g} degrees")
         saved, rec = sp.views_of(views), sp.recording_of(views)
         n = max(1, int(round(float(seconds) * float(fps))))
         if rec:
@@ -167,7 +172,7 @@ class KUBA_SplatFlight(io.ComfyNode):
             gd = {k: v.to(dev) for k, v in g.items()}
             for f, cam in enumerate(cams):
                 im, cov, dep = sp.render(gd, cam, W, H, float(fov), near, bg, float(splat_size),
-                                         mm.throw_exception_if_processing_interrupted)
+                                         mm.throw_exception_if_processing_interrupted, level)
                 out[f].copy_(im)
                 alpha[f].copy_(cov)
                 dist[f].copy_(dep)
@@ -182,14 +187,13 @@ class KUBA_SplatFlight(io.ComfyNode):
         file = preview_file(g)
         if file["n"] < len(g["xyz"]):
             notes.append(f"the live view shows {file['n']:,} of them, the render all")
-        meta = {"splats": file, "total": len(g["xyz"]), "size": size, "near": near, "views": own,
-                "first": first}
+        meta["splats"] = file
         depth = sp.depth_pictures(dist)[..., None].repeat(1, 1, 1, 3)
         took = time.perf_counter() - t0
         report = "\n".join([f"{len(g['xyz']):,} splats, {'a recording' if rec else f'{len(saved or own)} view(s)'}, {n} frames {W}x{H} at {fps:g} fps in "
                             f"{took:.1f} s ({took / n:.2f} s a frame)", *notes])
         log.info("[KUBA splat flight] %s", report.replace("\n", " | "))
-        return io.NodeOutput(out, depth, alpha, float(fps), [sp.camera_info(c, fov) for c in cams], report,
+        return io.NodeOutput(out, depth, alpha, float(fps), [sp.camera_info(c, fov, level) for c in cams], report,
                              ui={"kubakub_splat": [meta]})
 
 

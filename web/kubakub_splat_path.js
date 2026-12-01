@@ -1,5 +1,5 @@
 // The camera path of kubakub splat flight, the same formulas as kubakub/splat.py (path, steadied, ramp, replay,
-// axes): keep both in step (tests/test_splat.py compares them). No imports, so the test can run this file on its own.
+// axes, upright, relevel, pose): keep both in step (tests/test_splat.py compares them). No imports, so the test can run this file on its own.
 
 const MAX_HOLD = 0.9;                                 // the holds take at most this part of the flight
 const COLS = [0, 1, 2, 3, 4];                         // x, y, z, yaw, pitch
@@ -93,4 +93,24 @@ export function axes(cam) {
   const y = cam.yaw * Math.PI / 180, p = cam.pitch * Math.PI / 180;
   const f = [Math.sin(y) * Math.cos(p), Math.sin(p), -Math.cos(y) * Math.cos(p)], r = [Math.cos(y), 0, Math.sin(y)];
   return [r, [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], f];
+}
+
+// level = [degrees around x, around z]: the rows of the matrix from the file's world to the level one
+export function upright(level) {
+  const a = level[0] * Math.PI / 180, b = level[1] * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  return [[cb, -sb * ca, sb * sa], [sb, cb * ca, -cb * sa], [0, sa, ca]];
+}
+const turn = (T, v) => T.map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+const back = (T, v) => [0, 1, 2].map(i => T[0][i] * v[0] + T[1][i] * v[1] + T[2][i] * v[2]);
+
+// the same place and direction in the world of another level (a roll is lost); hold and pace stay
+export function relevel(cam, old, now) {
+  const A = upright(old), B = upright(now), go = v => turn(B, back(A, v)), f = go(axes(cam)[2]), deg = 180 / Math.PI;
+  return { ...cam, p: go(cam.p), yaw: Math.atan2(f[0], -f[2]) * deg, pitch: Math.max(-89, Math.min(89, Math.asin(Math.max(-1, Math.min(1, f[1]))) * deg)) };
+}
+
+// [position, right, up, forward] of a camera of the level world, in the file's world
+export function pose(cam, level) {
+  const T = upright(level);
+  return [back(T, cam.p), ...axes(cam).map(v => back(T, v))];
 }

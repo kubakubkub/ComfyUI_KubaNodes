@@ -11,7 +11,8 @@ New:
 - **kubakub splat flight:** films a smooth camera flight through a gaussian splat, also from inside (through a door,
   into a room). Look around and save views on the node (each with its own pause and speed) or record a
   flight as you fly it, play it live, then render the pictures, a depth
-  video with one range for the whole flight, the alpha and the cameras. Works with ComfyUI's own splats (*Get Splat*
+  video with one range for the whole flight, the alpha and the cameras. *go inside* starts in a room,
+  *level the floor* sets a tilted scan straight and keeps its colours. Works with ComfyUI's own splats (*Get Splat*
   and others). With nothing connected it shows a sample room. Example `splat_flight.json`, described in
   [docs/splat.md](docs/splat.md). Tests in `test_splat.py`.
 

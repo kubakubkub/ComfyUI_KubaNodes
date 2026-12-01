@@ -9,8 +9,23 @@ and a ready flight through its door.
 ## Your own splat
 
 *Load 3D & Animation* (its `model_3d` output) -> *Get Splat* -> `splat`. It reads `.ply`, `.splat`, `.spz` and
-`.ksplat`. If the splat is upside down or tilted, put *Transform Splat* in between. A splat only shows what it was
-made from: to fly into a room, the splat needs the inside too.
+`.ksplat`. A splat only shows what it was made from: to fly into a room, the splat needs the inside too.
+
+ComfyUI uploads files of up to 100 MB. Put a larger file into ComfyUI's `input/3d` folder yourself, press **R** and
+choose it in `model_file`.
+
+## A scan of a room
+
+From outside, a scan of a room is only a cloud. **go inside** puts the camera in an open place with something around
+it on nearly every side. When there is none it says so and the camera stays. It can also pick the inside of a building
+that was only scanned from outside, if that is closed all around.
+
+Scans are often tilted. **level the floor** looks for the floor (tilted up to 50 degrees) and sets it level, or says
+that it found none. The two **tilt** numbers do it by hand: for a scan on its side or upside down, type 90 or 180
+first, then press **level the floor**. **reset** goes back. Saved views and the recording keep their place in the splat
+and look the same way; only a sideways lean of the camera changes. The tilt turns the cameras and not the splat, so
+colours that change with the direction stay right (*Transform Splat* does not turn those colours with the splat). The
+`cameras` output is for the splat as it came in.
 
 ## The flight
 
@@ -27,6 +42,7 @@ Run the node once, then fly on the node:
 | Stay at the chosen view | **pause** (0 to 10 seconds) |
 | Come to the chosen view slower or faster | **speed to here** (0.25 to 4 times, compared to the other stretches) |
 | Fly slower or faster yourself | **fly speed** |
+| Start in a room | **go inside** |
 | See everything | **whole splat** |
 | Watch the flight | **play**, or drag the slider |
 | Make the film | **render**: this node and what saves it |
@@ -71,7 +87,7 @@ that change with the direction.
 | Output | What it is |
 |---|---|
 | `images` | the film, for *Create Video* |
-| `depth` | near = white, far or nothing = black; one range for the whole flight, so it does not pump |
+| `depth` | near = white, far or nothing = black; one range for the whole flight, so it does not pump, and short close-ups do not make the rest black |
 | `alpha` | white where the splat is, black where it has holes |
 | `fps` | for *Create Video* |
 | `cameras` | one camera per frame, for ComfyUI's camera nodes |
