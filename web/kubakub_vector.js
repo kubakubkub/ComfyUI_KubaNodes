@@ -5,6 +5,7 @@
 // Plain ES module, no build step, no network. Look: kubakub.art (Hanken Grotesk, #f18a58 actions, #a187b7 selection).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { nodeWide } from "./kubakub_panel.js";
 
 const ORANGE = "#f18a58", LAV = "#a187b7";
 const NODES = { KUBA_MaskField: "direction: the move runs from the arrow's start to its end · radial: its start is the centre",
@@ -95,7 +96,7 @@ app.registerExtension({
       if (!widget || this.kkVec) return out;
       const view = this.kkVec = build(this, widget, hint);
       const w = this.addDOMWidget("vector_view", "kubakub_vector", view.el, { serialize: false, hideOnZoom: false, getMinHeight: () => 170 });
-      w.serialize = false;                             // nothing of its own to save: it shows and sets `vector`
+      nodeWide(w); w.serialize = false;                             // nothing of its own to save: it shows and sets `vector`
       const cb = widget.callback;
       widget.callback = function () { const r = cb?.apply(this, arguments); view.draw(); return r; };
       (widget.inputEl || widget.element)?.addEventListener?.("input", () => view.draw());

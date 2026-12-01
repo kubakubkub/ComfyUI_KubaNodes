@@ -4,7 +4,7 @@ Newest first. The numbered versions (0.1.1 and later) are the published ones, wr
 The dated entries below them are working notes from before the first release: file names and node names in them
 may have changed since.
 
-## 0.7.6 (not released yet)
+## 0.7.6 (2026-12-01)
 
 A security update. Please update, above all if you run workflows from other people or open ComfyUI to other computers.
 
@@ -20,6 +20,15 @@ A security update. Please update, above all if you run workflows from other peop
   to a drive letter).
 - **Regions to svg / pdf / dxf:** the file name always stays inside the output folder. Characters that do not work
   in a file name become `_`.
+- **Panels on the nodes** (tracker, shader, point cloud, crop, compare, light plan and others): they keep the width of
+  their node. With ComfyUI's right side panel open they became too narrow when the node was selected. The tracker
+  grows with the finders you turn on, so its controls no longer run out of the node.
+- **Tracker, *try this frame*:** an error stays readable on the node. When the video input has changed since the last
+  run, the node says so and the button becomes *load the new video* (runs only the tracker and what feeds it). A
+  result is only shown on the frame and the video it was made for.
+- **Compare, pointclouder, track draw and crop** show the files of the last run. When their input has changed since
+  then, they say so. On the first three the note is a button that loads the new input: it runs only that node (for
+  track draw: the tracker) and what feeds it. Crop asks you to press Run, and so do all of them inside a subgraph.
 - Tests for all of this in `test_tracking.py`, `test_library.py`, `test_save_paths.py` and `test_mask_files.py`.
 
 New:
@@ -29,7 +38,7 @@ New:
   a new numbered folder. Regions from matrix / masks and regions from id renders read the files back. Example
   `regions_to_mask_files.json`, described in [docs/regions.md](docs/regions.md).
 
-## 0.7.5 (2026-11-19)
+## 0.7.5 (2026-11-30)
 
 The shelf takes folders and gets a library.
 

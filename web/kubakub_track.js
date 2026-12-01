@@ -11,6 +11,7 @@
 // Plain ES module, no build step, no network. Look: kubakub.art (Hanken Grotesk, #f18a58 actions, #a187b7 selection).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { inputSource, isOld, nodeWide, oldNote, runAlone, runsAlone } from "./kubakub_panel.js";
 
 const HERE = new URL(".", import.meta.url).href;
 export const ORANGE = "#f18a58", LAV = "#a187b7";
@@ -470,20 +471,26 @@ function trackerUI(node) {
   const el = document.createElement("div"); el.className = "kkt"; tidyRows(el);
   el.innerHTML = `<div class="kkt-stage" style="min-height:230px"><canvas tabindex="0"></canvas></div><div data-tr></div><div data-set></div><div class="kkt-hint"></div>`;
   const cv = el.querySelector("canvas"), ctx = cv.getContext("2d"), stage = el.querySelector(".kkt-stage"), hint = el.querySelector(".kkt-hint");
-  const st = { data: null, dataKey: "", probe: null, pick: "", busy: false };
+  const st = { data: null, dataKey: "", probe: null, err: null, changed: false, pick: "", busy: false };   // err: {t, text}; changed: not the video of the last run
   const meta = () => node.properties?.kubakub_track || null;
   const player = new Player(() => draw());
   const fps = () => meta()?.fps || 25;
   const tr = transport(el, player, fps); el.querySelector("[data-tr]").appendChild(tr);
+  // the room the controls need under the video (they grow with every finder that is on): the node grows to it
+  const below = [...el.children].filter(c => c !== stage); el.kktNeed = 0;
+  const measure = () => { if (!el.offsetWidth) return;                                // not shown: no sizes
+    const need = Math.ceil(below.reduce((sum, c) => sum + c.offsetHeight + 5, 0)) + 230 + 20;   // 5 = the gap of .kkt, 230 = the video at least, 20 = the widget's margins
+    if (need !== el.kktNeed) { el.kktNeed = need; node.graph?.setDirtyCanvas(true, true); } };
+  const belowRO = new ResizeObserver(measure); below.forEach(c => belowRO.observe(c));
   const getS = () => { let s = {}; try { s = JSON.parse(W_("settings")?.value || "{}") || {}; } catch { s = {}; }
     const d = SERVER?.defaults || {}; const out = JSON.parse(JSON.stringify(d));
     for (const [k, v] of Object.entries(s)) { if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k]) && v && typeof v === "object") Object.assign(out[k], v); else out[k] = v; }
     return out; };
-  const setS = s => { const w = W_("settings"); if (!w) return; const v = JSON.stringify(s); if (w.value === v) return; w.value = v; w.callback?.(v); node.graph?.setDirtyCanvas(true, true); st.probe = null; render(); draw(); };
+  const setS = s => { const w = W_("settings"); if (!w) return; const v = JSON.stringify(s); if (w.value === v) return; w.value = v; w.callback?.(v); node.graph?.setDirtyCanvas(true, true); st.probe = st.err = null; render(); draw(); };
   new ResizeObserver(() => { const d = Math.min(devicePixelRatio || 1, 2); cv.width = Math.max(10, stage.clientWidth * d); cv.height = Math.max(10, stage.clientHeight * d); draw(); }).observe(stage);
   async function load() {
     const m = meta(); if (!m) return; player.set(m.frames, m.audio);
-    const key = m.tracks?.filename || ""; if (key === st.dataKey) return; st.dataKey = key;
+    const key = m.tracks?.filename || ""; if (key === st.dataKey) return; st.dataKey = key; st.probe = st.err = null;
     try { const r = await fetch(viewURL(m.tracks)); st.data = await r.json(); } catch { st.data = null; }
     draw();
   }
@@ -512,6 +519,8 @@ function trackerUI(node) {
     if (st.probe && st.probe.t === player.t) overlay(st.probe.data, player.t, true); else overlay(st.data, player.t, false);
     const s = getS();
     hint.textContent = st.pick === "colour" ? "click the colour on the video" : st.pick === "motif" ? "click what to follow · shift click = not this · as many clicks as you like" :
+      st.changed ? "the video has changed, this is the one of the last run · " + (runsAlone(node) ? "'load the new video' runs only the tracker and what feeds it" : "press run to load the new one") :
+      st.err && st.err.t === player.t ? "try this frame: " + st.err.text :
       st.probe ? (st.probe.t === player.t ? `this frame with the settings now: ${st.probe.data.tracks.length} found (dashed) · queue to run the whole clip` : "") :
       `${st.data?.tracks?.length ?? 0} tracks · ${m.n} frames ${m.W}×${m.H}`;
     if (s.motif?.on) {                                // the clicked motif points on this frame
@@ -543,7 +552,7 @@ function trackerUI(node) {
       <div class="kkt-row"><span class="k">model</span><select data-p="outline.model">${(S.sam2 || []).map(m => `<option ${m === s.outline.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div></div>`;
     const di = node.inputs?.findIndex(x => x.name === "depth");
     if (di >= 0 && node.inputs[di].link != null) h += `<div class="kkt-row"><span class="k">depth</span><span class="k" style="min-width:0">near is</span>${["bright", "dark"].map(v => `<button data-near="${v}" aria-pressed="${(s.depth_near || "bright") === v}" title="${v === "bright" ? "Depth Anything 2 / 3, Video Depth Anything" : "Marigold, most metric depth"}">${v}</button>`).join("")}</div>`;
-    h += `<div class="kkt-row"><span class="k">look at</span>${["640", "960", "1280", "full"].map(a => `<button data-an="${a}" aria-pressed="${String(s.analysis) === a}">${a}</button>`).join("")}<span style="flex:1"></span><button data-probe class="act" ${meta() ? "" : "disabled"} title="the finders on the frame shown, with the settings as they are now">${st.busy ? "looking…" : "try this frame"}</button></div>`;
+    h += `<div class="kkt-row"><span class="k">look at</span>${["640", "960", "1280", "full"].map(a => `<button data-an="${a}" aria-pressed="${String(s.analysis) === a}">${a}</button>`).join("")}<span style="flex:1"></span><button data-probe class="act" ${meta() && (!st.changed || runsAlone(node)) ? "" : "disabled"} title="${st.changed ? "runs only the tracker and what feeds it" : "the finders on the frame shown, with the settings as they are now"}">${st.busy ? "looking…" : st.changed ? "load the new video" : "try this frame"}</button></div>`;
     h += slider("smooth", "smooth", 0, 1, 0.05, s.smooth) + slider("keep_lost", "keep lost", 0, 60, 1, s.keep_lost, v => v + " fr");
     set.innerHTML = h;
   }
@@ -552,10 +561,10 @@ function trackerUI(node) {
     let v = e.target.type === "range" ? +e.target.value : e.target.value;
     if (b) (s[a] ||= {})[b] = v; else s[a] = v;
     if (e.target.type === "range") { const sp = e.target.nextElementSibling; if (sp) sp.textContent = String(v); }
-    const w = W_("settings"); const txt = JSON.stringify(s); w.value = txt; w.callback?.(txt); st.probe = null;
+    const w = W_("settings"); const txt = JSON.stringify(s); w.value = txt; w.callback?.(txt); st.probe = st.err = null;
     if (e.type === "input" && e.target.type !== "range" && e.target.type !== "text") render();
   });
-  set.addEventListener("change", e => { if (e.target.dataset?.p) { st.probe = null; render(); draw(); } });
+  set.addEventListener("change", e => { if (e.target.dataset?.p) { st.probe = st.err = null; render(); draw(); } });
   set.addEventListener("click", async e => {
     const t = e.target.closest("button"); if (!t) return; e.stopPropagation(); const s = getS();
     if (t.dataset.f) { s[t.dataset.f].on = !s[t.dataset.f].on; if (t.dataset.f === "body" && s.body.on && !s.yolo.on) s.yolo.on = true; setS(s); }
@@ -569,12 +578,25 @@ function trackerUI(node) {
     else if ("probe" in t.dataset) probe();
   });
   async function probe() {
-    if (st.busy || !meta()) return; st.busy = true; render();
-    try { const r = await api.fetchApi("/kubakub/track/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node: String(node.id), frame: player.t, settings: W_("settings")?.value || "" }) });
-      const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || r.status); st.probe = { t: player.t, data: j.tracks }; }
-    catch (err) { hint.textContent = "try this frame: " + err.message; st.probe = null; }
-    st.busy = false; render(); draw();
+    if (st.busy || !meta()) return;
+    if (checkVideo()) { if (runsAlone(node)) runAlone(node); return; }
+    const t = player.t, key = st.dataKey; let got = null, err = null;                            // the frame and the run it is for: both can change meanwhile
+    st.busy = true; st.err = null; render(); draw();
+    try { const r = await api.fetchApi("/kubakub/track/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node: String(node.id), frame: t, settings: W_("settings")?.value || "" }) });
+      const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || r.status); got = { t, data: j.tracks }; }
+    catch (e) { err = { t, text: e.message }; }
+    st.busy = false; if (key === st.dataKey) { st.probe = got; st.err = err; }
+    render(); draw();
   }
+  // the video input is not the one of the last run: say so (nothing tells a node that a node before it changed)
+  function checkVideo() {
+    const now = isOld(node, meta(), ["video"]);
+    if (now !== st.changed) { st.changed = now; render(); draw(); }
+    return now;
+  }
+  let added = false;
+  const watch = setInterval(() => { if (node.graph) added = true; else if (added) return clearInterval(watch);
+    if (el.isConnected) checkVideo(); }, 500);
   cv.addEventListener("pointerdown", e => {
     if (!st.pick || !meta()) return; e.preventDefault(); e.stopPropagation();
     const m = meta(), f = fit(), r = cv.getBoundingClientRect(), D = cv.width / r.width, x = ((e.clientX - r.left) * D - f.ox) / (m.W * f.k), y = ((e.clientY - r.top) * D - f.oy) / (m.H * f.k);
@@ -584,7 +606,7 @@ function trackerUI(node) {
     else { s.motif.points = [...(s.motif.points || []), [player.t, +x.toFixed(4), +y.toFixed(4), e.shiftKey ? 0 : 1, st.obj || 0]]; setS(s); }
   });
   cv.addEventListener("wheel", e => e.stopPropagation(), { passive: true });
-  el.kktLoad = () => { load(); render(); draw(); };
+  el.kktLoad = () => { load(); checkVideo(); render(); draw(); };
   server().then(() => { render(); draw(); });
   return el;
 }
@@ -639,6 +661,8 @@ function drawUI(node) {
   const own = () => { if (!el.isConnected) { views.delete(own); return; } paint(cv, ctx);
     hint.textContent = st.data ? `${st.data.tracks.length} tracks · ${getLook().marks?.length || 0} marks · ${getLook().connect?.length || 0} kinds of lines${getLook().stamp?.on ? " · stamp trail" : ""}` : ""; };
   views.add(own);
+  const tracker = () => { const i = node.inputs?.findIndex(s => s.name === "tracks") ?? -1; return i >= 0 && node.graph ? node.getInputNode?.(i) : null; };
+  oldNote(stage, node, () => { const up = tracker(); return !!up && isOld(up, up.properties?.kubakub_track, ["video"]); }, tracker);
   const pre = el.querySelector("[data-pre]"); stop(pre);
   function renderPresets() {
     const names = SERVER?.presets || [];
@@ -818,8 +842,8 @@ app.registerExtension({
       const r = created?.apply(this, arguments);
       for (const n of hidden) hideWidget(this.widgets?.find(w => w.name === n));
       const el = kind === "tracker" ? trackerUI(this) : drawUI(this);
-      const w = this.addDOMWidget("track_view", "kubakub_track", el, { serialize: false, hideOnZoom: false, getMinHeight: () => (kind === "tracker" ? 560 : 320) });
-      w.serialize = false; this.kktView = el;
+      const w = this.addDOMWidget("track_view", "kubakub_track", el, { serialize: false, hideOnZoom: false, getMinHeight: () => (kind === "tracker" ? Math.max(560, el.kktNeed || 0) : 320) });
+      nodeWide(w); w.serialize = false; this.kktView = el;
       const want = kind === "tracker" ? [480, 760] : [440, 440];
       if ((this.size?.[1] || 0) < want[1]) this.setSize?.([Math.max(this.size?.[0] || 0, want[0]), want[1]]);
       return r;
@@ -835,7 +859,7 @@ app.registerExtension({
       const executed = nodeType.prototype.onExecuted;
       nodeType.prototype.onExecuted = function (msg) {
         const r = executed?.apply(this, arguments);
-        const m = msg?.kubakub_track?.[0]; if (m) { (this.properties ||= {}).kubakub_track = m; this.kktView?.kktLoad?.(); }
+        const m = msg?.kubakub_track?.[0]; if (m) { (this.properties ||= {}).kubakub_track = { ...m, source: inputSource(this, ["video"]) }; this.kktView?.kktLoad?.(); }
         return r;
       };
     }

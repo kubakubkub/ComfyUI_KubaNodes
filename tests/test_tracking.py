@@ -228,6 +228,7 @@ try:
             src = f.read()
         src = re.sub(r"(?m)^import \{ app \} from .*$", "const app = { registerExtension() {} };", src)
         src = re.sub(r"(?m)^import \{ api \} from .*$", "const api = {};", src)
+        src = re.sub(r'(?m)^import .* from "\./kubakub_panel\.js";$', "", src)     # only used once a node is made
         src = src.replace('const HERE = new URL(".", import.meta.url).href;', 'const HERE = "";')
         rng = np.random.default_rng(3)
         data = {"W": 1280, "H": 720, "n": 40, "fps": 25, "tracks": [], "names": tk.Tracks(1, 1, 1, 1).to_dict()["names"],

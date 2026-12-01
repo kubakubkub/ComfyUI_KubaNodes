@@ -5,6 +5,7 @@
 // pointcloud.points(), so the render is what plays here. Plain ES module, no build step, no network.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { inputSource, isOld, nodeWide, oldNote } from "./kubakub_panel.js";
 import { LAV, ORANGE, PALETTE, delaunayEdges, esc, frameURL, hideWidget, mstEdges, renderWithSavers, stop, tidyRows, viewURL } from "./kubakub_track.js";
 import { CAM_KEYS, basis, cameraAt, curvesOf, forceField, gridSize, gridUV, morphAt, project, rankPerm, regionKinds, trackEdges, trackWorld, trailStride,
   BANDS, BLINK, ROW, CLOSED, CURL_SCALE, CURL_SPEED, CURVE_KINDS, FLOW_STEPS, FINE, LUMA, MAX_CURVE_PTS, MAX_CURVES, MAX_TRACKED, REGION_KINDS, TRAIL_STEPS, WAVES, WHERE } from "./kubakub_pointcloud_math.js";
@@ -757,10 +758,12 @@ function cloudUI(node) {
     buildCam(); buildPanel(); paint();
   };
   new ResizeObserver(() => paint()).observe(stage);
+  oldNote(stage, node, () => isOld(node, node.properties?.kubakub_pointcloud, INPUTS), () => node);
   el.kkpLoad();
   return el;
 }
 
+const INPUTS = ["image", "depth", "field", "regions", "tracks", "audio", "sound"];   // what the live view is made from
 app.registerExtension({
   name: "kubakub.pointcloud",
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -771,7 +774,7 @@ app.registerExtension({
       hideWidget(this.widgets?.find(w => w.name === "look"));
       const el = cloudUI(this);
       const w = this.addDOMWidget("cloud_view", "kubakub_pointcloud", el, { serialize: false, hideOnZoom: false, getMinHeight: () => 620 });
-      w.serialize = false; this.kkpView = el;
+      nodeWide(w); w.serialize = false; this.kkpView = el;
       if ((this.size?.[1] || 0) < 900) this.setSize?.([Math.max(this.size?.[0] || 0, 520), 900]);
       return r;
     };
@@ -785,7 +788,7 @@ app.registerExtension({
     const executed = nodeType.prototype.onExecuted;
     nodeType.prototype.onExecuted = function (msg) {
       const r = executed?.apply(this, arguments);
-      const m = msg?.kubakub_pointcloud?.[0]; if (m) { (this.properties ||= {}).kubakub_pointcloud = m; this.kkpView?.kkpLoad?.(); }
+      const m = msg?.kubakub_pointcloud?.[0]; if (m) { (this.properties ||= {}).kubakub_pointcloud = { ...m, source: inputSource(this, INPUTS) }; this.kkpView?.kkpLoad?.(); }
       return r;
     };
   },

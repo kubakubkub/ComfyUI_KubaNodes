@@ -9,6 +9,7 @@
 // Plain ES module, no build step, no network. Look: kubakub.art (Hanken Grotesk, #f18a58 actions, #a187b7 selection).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { inputSource, isOld, nodeWide, oldNote } from "./kubakub_panel.js";
 
 const HERE = new URL(".", import.meta.url).href;
 const ORANGE = "#f18a58", LAV = "#a187b7";
@@ -154,6 +155,7 @@ function build(node) {
     if (m) return { url: viewURL(m), W: m.W, H: m.H };
     return null;
   }
+  oldNote(stage, node, () => !(upImage("image")?.naturalWidth > 0) && isOld(node, meta(), ["image"]));
   function ratioOf() {
     const up = upImage("ratio_of"); if (up?.naturalWidth) return [up.naturalWidth, up.naturalHeight];
     return linked("ratio_of") >= 0 ? meta()?.ratio_of || null : null;
@@ -378,7 +380,7 @@ app.registerExtension({
       for (const n of HIDDEN) hideWidget(this.widgets?.find(w => w.name === n));
       const el = build(this);
       const w = this.addDOMWidget("crop_view", "kubakub_crop", el, { serialize: false, hideOnZoom: false, getMinHeight: () => 360 });
-      w.serialize = false;
+      nodeWide(w); w.serialize = false;
       this.kkcView = el;
       if ((this.size?.[1] || 0) < 470) this.setSize?.([Math.max(this.size?.[0] || 0, 380), 470]);
       return r;
@@ -394,7 +396,7 @@ app.registerExtension({
     nodeType.prototype.onExecuted = function (msg) {
       const r = executed?.apply(this, arguments);
       const m = msg?.kubakub_crop?.[0];
-      if (m) { (this.properties ||= {}).kubakub_crop = m; this.kkcView?.kkcDraw(); }
+      if (m) { (this.properties ||= {}).kubakub_crop = { ...m, source: inputSource(this, ["image"]) }; this.kkcView?.kkcDraw(); }
       return r;
     };
     const removed = nodeType.prototype.onRemoved;

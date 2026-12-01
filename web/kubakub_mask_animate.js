@@ -5,6 +5,7 @@
 // Drag left / right on the curve = faster / slower (cycle). The formulas are those of kubakub/maskfields.py shape().
 // Plain ES module, no build step, no network. Look: kubakub.art (Hanken Grotesk, #f18a58 actions, #a187b7 selection).
 import { app } from "../../scripts/app.js";
+import { nodeWide } from "./kubakub_panel.js";
 
 const HERE = new URL(".", import.meta.url).href;
 const ORANGE = "#f18a58", LAV = "#a187b7";
@@ -210,7 +211,7 @@ app.registerExtension({
       const el = build(this, names);
       const w = this.addDOMWidget("curve_view", "kubakub_mask_curve", el, { serialize: false, hideOnZoom: false,
         getMinHeight: () => (el.kkmFlat() ? 96 : 190), getMaxHeight: () => (el.kkmFlat() ? 96 : undefined) });
-      w.serialize = false;                               // nothing of its own to save: it shows the widgets
+      nodeWide(w); w.serialize = false;                               // nothing of its own to save: it shows the widgets
       this.kkmCurve = el;
       return r;
     };

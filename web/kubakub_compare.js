@@ -8,6 +8,7 @@
 // Plain ES module, no build step, no network. Look: kubakub.art (Hanken Grotesk, #f18a58 actions, #a187b7 selection).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { inputSource, isOld, nodeWide, oldNote } from "./kubakub_panel.js";
 
 const HERE = new URL(".", import.meta.url).href;
 const ORANGE = "#f18a58", LAV = "#a187b7";
@@ -268,7 +269,7 @@ app.registerExtension({
       const node = this, W_ = n => node.widgets?.find(w => w.name === n);
       for (const n of ["mode", "preview"]) hideWidget(W_(n));
       const set = (n, v) => { const w = W_(n); if (!w || w.value === v) return; w.value = v; w.callback?.(v); node.graph?.setDirtyCanvas(true, true); };
-      const title = i => { const up = node.getInputNode?.(i); return up ? String(up.title || up.type || "").toLowerCase().slice(0, 28) : ""; };
+      const title = i => { const up = node.graph ? node.getInputNode?.(i) : null; return up ? String(up.title || up.type || "").toLowerCase().slice(0, 28) : ""; };
       const opts = {
         src: () => node.properties?.kubakub_compare || null,
         mode: () => W_("mode")?.value || "swipe", setMode: v => set("mode", v),
@@ -279,8 +280,9 @@ app.registerExtension({
       opts.openBig = from => openBig(opts, from);
       const view = new CompareView(opts);
       const w = this.addDOMWidget("compare_view", "kubakub_compare", view.el, { serialize: false, hideOnZoom: false, getMinHeight: () => 320 });
-      w.serialize = false;
+      nodeWide(w); w.serialize = false;
       this.kkqView = view;
+      oldNote(view.stage, node, () => isOld(node, node.properties?.kubakub_compare, ["a", "b"]), () => node);
       if ((this.size?.[1] || 0) < 420) this.setSize?.([Math.max(this.size?.[0] || 0, 420), 420]);
       return r;
     };
@@ -295,7 +297,7 @@ app.registerExtension({
     nodeType.prototype.onExecuted = function (msg) {
       const r = executed?.apply(this, arguments);
       const m = msg?.kubakub_compare?.[0];
-      if (m) { (this.properties ||= {}).kubakub_compare = m; const v = this.kkqView; if (v) { v.t = Math.min(v.t, v.length() - 1); v.preload(); v.draw(); } }
+      if (m) { (this.properties ||= {}).kubakub_compare = { ...m, source: inputSource(this, ["a", "b"]) }; const v = this.kkqView; if (v) { v.t = Math.min(v.t, v.length() - 1); v.preload(); v.draw(); } }
       return r;
     };
   },

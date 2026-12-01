@@ -154,6 +154,16 @@ try:
     js = open(os.path.join(os.path.dirname(HERE), "web", "kubakub_which.js"), encoding="utf-8").read()
     check("the node has the pick regions button", 'KUBA_RegionsToMaskFiles: "select"' in js)
 
+    # ---- the example's saved values: ComfyUI lists the required fields first, then the optional ones
+    order = [i for i in schema.inputs if i.id != "regions"]
+    order = [i for i in order if not i.optional] + [i for i in order if i.optional]
+    with open(os.path.join(os.path.dirname(HERE), "example_workflows", "regions_to_mask_files.json"), encoding="utf-8") as fh:
+        saved = [dict(zip([i.id for i in order], n["widgets_values"], strict=True)) for n in json.load(fh)["nodes"]
+                 if n["type"] == "KUBA_RegionsToMaskFiles"]
+    check("the example's values are in their own fields", saved == [
+        {"one_png_per": "region", "select": "", "folder": ""},
+        {"one_png_per": "group", "select": "group:Windows", "folder": ""}], str(saved))
+
     # ---- regions to svg / pdf / dxf: the typed name
     doc = vec.build(lab, table, [0, 1])
     vdir = os.path.join(OUT, "vec")

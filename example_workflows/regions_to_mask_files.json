@@ -206,8 +206,8 @@
     "Node name for S&R": "KUBA_RegionsToMaskFiles"
    },
    "widgets_values": [
-    "",
     "region",
+    "",
     ""
    ],
    "title": "all regions, one PNG each"
@@ -265,8 +265,8 @@
     "Node name for S&R": "KUBA_RegionsToMaskFiles"
    },
    "widgets_values": [
-    "group:Windows",
     "group",
+    "group:Windows",
     ""
    ],
    "title": "all windows as one PNG"

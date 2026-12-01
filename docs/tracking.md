@@ -30,7 +30,8 @@ full), *smooth* (the paths are smoothed both ways, so there is no lag) and *keep
 and keep its id).
 
 **try this frame**: after one run, scrub to a frame, change a setting and press it: only that frame is looked at
-again (about a second; dashed on the node). Queue to run the whole clip.
+again (about a second; dashed on the node). Queue to run the whole clip. It looks at the video of the last run: when
+you pick another one, the button becomes **load the new video**, which runs only the tracker and what feeds it.
 
 **depth**: connect any depth node's frames to `depth` (Depth Anything 3 per frame, DA3 Streaming, Depth Anything 2,
 Marigold, Video Depth Anything …). Every tracked thing gets its depth per frame (z: 0 far … 1 near), and the depth

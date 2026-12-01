@@ -162,6 +162,10 @@ New: **regions to mask files** saves your regions as named PNG masks and ID maps
 Houdini or TouchDesigner. Start with
 [`regions_to_mask_files.json`](example_workflows/regions_to_mask_files.json).
 
+Tracker, track draw, compare, pointclouder and crop now tell you when their input has changed and they still show the
+last run. All but crop can load the new one with a click (inside a subgraph, press Run). Panels on the nodes keep
+the width of their node.
+
 **0.7.5**: you can drop whole folders on the shelf and search its library by prompt, file name, model, LoRA or tag.
 Click a file to see its settings or load its workflow. The shelf can also collect what you rendered this session.
 

@@ -7,6 +7,7 @@
 // Plain ES module, no build step, no network. Look: kubakub.art (Hanken Grotesk, #f18a58 actions, #a187b7 selection).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { nodeWide } from "./kubakub_panel.js";
 
 const HERE = new URL(".", import.meta.url).href;
 const ORANGE = "#f18a58", LAV = "#a187b7";
@@ -236,7 +237,7 @@ app.registerExtension({
       const r = created?.apply(this, arguments);
       const el = build(this, cfg);
       const w = this.addDOMWidget("spot_plan", "kubakub_spot_plan", el, { serialize: false, hideOnZoom: false, getMinHeight: () => 380 });
-      w.serialize = false;                               // the points live in the text
+      nodeWide(w); w.serialize = false;                               // the points live in the text
       this.kksPlan = el;
       return r;
     };
