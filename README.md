@@ -178,6 +178,7 @@ Older versions are in the [changelog](CHANGELOG.md).
   [masks](docs/masks.md), [sketch](docs/sketch.md), [crop and compare](docs/utils.md)
 - **Video and show:** [director and sound](docs/director.md), [timeline](docs/master.md),
   [facade show app](docs/facade_show_app.md), [tracking](docs/tracking.md), [pointclouder](docs/pointcloud.md),
+  [splat flight](docs/splat.md),
   [finishing](docs/post.md), [shelf](docs/shelf.md)
 - **3D:** [scenes and pieces](docs/scene3d.md), [Blender and Houdini live link](docs/live-link.md),
   [render passes and cryptomatte](docs/from-renders.md), [relief panels](docs/fabricate.md)

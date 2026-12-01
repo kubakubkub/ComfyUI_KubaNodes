@@ -1,0 +1,375 @@
+"""Gaussian splats filmed from anywhere, also from inside: the camera path and the renderer of kubakub splat flight.
+
+World = Load 3D's (Y up, the camera looks along -Z at yaw 0). Splats stay in their own frame (3DGS: Y down, Z forward);
+the two differ by (x, y, z) -> (x, -y, -z), as in ComfyUI's comfy_extras/nodes_gaussian_splat.py.
+Projection, the 0.3 pixel low-pass and the colour by direction follow "3D Gaussian Splatting for Real-Time Radiance
+Field Rendering" (Kerbl et al. 2023). Every pixel is blended front to back in the splats' depth order (no depth
+slabs), a splat's box is only cut by the picture, and it stops early only when every pixel is covered.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import torch
+
+C0 = 0.28209479177387814
+C1 = 0.4886025119029199
+EASES = ("smooth", "linear")
+MAX_VIEWS = 64
+MAX_KEYS = 600                                      # keys of a recorded flight
+MAX_HOLD = 0.9                                      # the holds take at most this part of the flight
+FRAGMENTS = 6_000_000                               # pixel samples blended at a time (bounds the memory)
+CUT = 3.0                                           # a splat is drawn this many sigmas wide
+LOWPASS = 0.3                                       # pixels squared, added to every splat (as in 3DGS)
+COVERED = 1e-3                                      # a pixel that lets less light through than this is done
+
+
+# ------------------------------------------------------------------------------------------ the camera path
+
+def _num(v, default=0.0, lo=-1e6, hi=1e6):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return min(hi, max(lo, v)) if math.isfinite(v) else default
+
+
+def views_of(raw) -> list:
+    """The saved views (JSON text, a list, or the node's whole plan) -> [{"p": [x, y, z], "yaw", "pitch"}], with "hold"
+    (seconds it waits there) and "pace" (how fast it comes there) where they are set; what cannot be read is left out."""
+    raw = _json(raw)
+    if isinstance(raw, dict):
+        raw = raw.get("views")
+    out = []
+    for v in raw if isinstance(raw, list) else []:
+        p = v.get("p") if isinstance(v, dict) else None
+        if isinstance(p, (list, tuple)) and len(p) == 3:
+            one = {"p": [_num(c) for c in p], "yaw": _num(v.get("yaw")), "pitch": _num(v.get("pitch"), 0.0, -89, 89)}
+            hold, pace = _num(v.get("hold"), 0.0, 0, 30), _num(v.get("pace"), 1.0, 0.25, 4)
+            out.append({**one, **({"hold": hold} if hold else {}), **({"pace": pace} if pace != 1 else {})})
+    return out[:MAX_VIEWS]
+
+
+def _json(raw):
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw) if raw.strip() else []
+        except ValueError:
+            return []
+    return raw
+
+
+def recording_of(raw):
+    """The recorded flight, if there is one and it is the one to use: {"keys": [[x, y, z, yaw, pitch], ...] (evenly
+    spaced in time), "seconds" (as it was recorded), "steady"}, else None."""
+    raw = _json(raw)
+    rec = raw.get("path") if isinstance(raw, dict) and raw.get("use") == "recorded" else None
+    if not isinstance(rec, dict) or not isinstance(rec.get("keys"), list):
+        return None
+    keys = [[*(_num(c) for c in k[:4]), _num(k[4], 0.0, -89, 89)] for k in rec["keys"][:MAX_KEYS]
+            if isinstance(k, (list, tuple)) and len(k) == 5]
+    if len(keys) < 2:
+        return None
+    return {"keys": keys, "seconds": _num(rec.get("seconds"), 5.0, 0.1, 120), "steady": _num(rec.get("steady"), 0.3, 0, 2)}
+
+
+def _slopes(h, d):
+    """PCHIP slopes (Fritsch-Butland): the curve never leaves the range of the two views around it."""
+    n = len(d) + 1
+    if n == 2:
+        return np.array([d[0], d[0]])
+    m = np.zeros(n)
+    for i in range(1, n - 1):
+        if d[i - 1] * d[i] > 0:
+            a, b = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]
+            m[i] = (a + b) / (a / d[i - 1] + b / d[i])
+    for i, (h0, h1, d0, d1) in ((0, (h[0], h[1], d[0], d[1])), (n - 1, (h[-1], h[-2], d[-1], d[-2]))):
+        s = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+        m[i] = 0.0 if s * d0 <= 0 else 3 * d0 if d0 * d1 < 0 and abs(s) > 3 * abs(d0) else s
+    return m
+
+
+def _unwrap(K):
+    """The yaw of every row the short way round from the one before."""
+    for i in range(1, len(K)):
+        K[i, 3] = K[i - 1, 3] + (K[i, 3] - K[i - 1, 3] + 180) % 360 - 180
+    return K
+
+
+def _along(u, K, m, x):
+    """The curve through the rows of K at the times u, with the slopes m, at the time x."""
+    i = int(np.clip(np.searchsorted(u, x, side="right") - 1, 0, len(u) - 2))
+    h = u[i + 1] - u[i]
+    s = (x - u[i]) / h
+    return ((2 * s ** 3 - 3 * s ** 2 + 1) * K[i] + (s ** 3 - 2 * s ** 2 + s) * h * m[i]
+            + (3 * s ** 2 - 2 * s ** 3) * K[i + 1] + (s ** 3 - s ** 2) * h * m[i + 1])
+
+
+def _curve(u, K):
+    h = np.diff(u)
+    d = np.diff(K, axis=0) / h[:, None]
+    return np.stack([_slopes(h, d[:, c]) for c in range(K.shape[1])], 1)
+
+
+def path(views, n, ease="smooth", size=1.0, seconds=5.0):
+    """n cameras along the views. A stretch lasts as long as its way (in units of the scene's size) plus its turn
+    (90 degrees = half the size), divided by its pace; a hold is a stretch without a way, in real seconds (all holds
+    together at most 90 % of the flight). Before and after a hold the camera slows down by itself. smooth = it also
+    starts and stops softly."""
+    if not views:
+        raise ValueError("splat flight: there is no view to fly from.")
+    K = _unwrap(np.array([[*v["p"], v["yaw"], v["pitch"]] for v in views], np.float64))
+    rows, parts = [K[0]], []                                    # parts: [is a hold, its length]
+    for i, v in enumerate(views):
+        if i:
+            w = np.linalg.norm(K[i, :3] - K[i - 1, :3]) / max(float(size), 1e-6) + math.hypot(*(K[i, 3:] - K[i - 1, 3:])) / 180
+            if w > 1e-6:                                        # the same view twice = once
+                rows.append(K[i])
+                parts.append([False, w / v.get("pace", 1.0)])
+        if v.get("hold", 0) > 0:
+            if parts and parts[-1][0]:
+                parts[-1][1] += v["hold"]
+            else:
+                rows.append(rows[-1])
+                parts.append([True, v["hold"]])
+    way = sum(w for hold, w in parts if not hold)
+    if way <= 0 or n <= 1:
+        return [_cam(rows[0]) for _ in range(max(1, n))]
+    wait = sum(w for hold, w in parts if hold)
+    share = min(wait / max(float(seconds), 1e-6), MAX_HOLD)
+    u = np.concatenate([[0.0], np.cumsum([w / wait * share if hold else w / way * (1 - share) for hold, w in parts])])
+    u /= u[-1]
+    K = np.array(rows)
+    m = _curve(u, K)
+    if ease == "smooth":
+        m[0] = m[-1] = 0.0
+    return [_cam(_along(u, K, m, f / (n - 1))) for f in range(n)]
+
+
+def steadied(keys, seconds, steady):
+    """The recorded keys without the shake of the hand: a soft average over about `steady` seconds. The first and the
+    last key stay where they are."""
+    K = _unwrap(np.array(keys, np.float64))
+    n = len(K)
+    sigma = steady / seconds * (n - 1)
+    if sigma < 0.05:
+        return K
+    r = min(n - 1, math.ceil(3 * sigma))
+    w = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    E = np.concatenate([2 * K[0] - K[r:0:-1], K, 2 * K[-1] - K[-2:-r - 2:-1]])
+    return np.stack([np.convolve(E[:, c], w / w.sum(), "valid") for c in range(K.shape[1])], 1)
+
+
+def ramp(a, r=0.1):
+    """0..1 with a soft start and stop (the first and the last tenth) and an even speed between."""
+    a = min(1.0, max(0.0, a))
+    v = 1 / (1 - r)
+    return v * a * a / (2 * r) if a < r else 1 - v * (1 - a) ** 2 / (2 * r) if a > 1 - r else v * (a - r / 2)
+
+
+def replay(rec, n, ease="smooth"):
+    """n cameras along a recorded flight, with its own speed; smooth = it also starts and stops softly."""
+    K = steadied(rec["keys"], rec["seconds"], rec["steady"])
+    if n <= 1:
+        return [_cam(K[0])]
+    u = np.linspace(0, 1, len(K))
+    m = _curve(u, K)
+    return [_cam(_along(u, K, m, ramp(f / (n - 1)) if ease == "smooth" else f / (n - 1))) for f in range(n)]
+
+
+def _cam(k):
+    return {"p": [float(c) for c in k[:3]], "yaw": float(k[3]), "pitch": float(k[4])}
+
+
+def axes(cam):
+    """(right, up, forward) of a camera in the world; yaw > 0 turns right, pitch > 0 looks up."""
+    y, p = math.radians(cam["yaw"]), math.radians(cam["pitch"])
+    fwd = np.array([math.sin(y) * math.cos(p), math.sin(p), -math.cos(y) * math.cos(p)])
+    right = np.array([math.cos(y), 0.0, math.sin(y)])
+    return right, np.cross(right, fwd), fwd
+
+
+def flip(v):
+    """World <-> the splats' frame (its own inverse)."""
+    return np.asarray(v, np.float64) * np.array([1.0, -1.0, -1.0])
+
+
+def camera_info(cam, fov):
+    """The camera as ComfyUI's camera_info (Render Splat, Preview Splat ...); fov over the shorter side."""
+    right, up, fwd = axes(cam)
+    from scipy.spatial.transform import Rotation
+    q = Rotation.from_matrix(np.stack([right, up, -fwd], 1)).as_quat()
+    xyz = (lambda v: {k: float(c) for k, c in zip("xyz", v)})
+    return {"position": xyz(cam["p"]), "target": xyz(np.asarray(cam["p"]) + fwd),
+            "quaternion": {**xyz(q[:3]), "w": float(q[3])}, "fov": float(fov), "zoom": 1.0, "cameraType": "perspective"}
+
+
+def first_view(xyz):
+    """(a view of the whole splat from the front, the scene's size); single far splats do not count."""
+    if len(xyz) == 0:
+        raise ValueError("splat flight: the splat is empty.")
+    x = xyz[:: max(1, len(xyz) // 200_000)].float().cpu().numpy()
+    lo, hi = np.quantile(x, 0.02, 0), np.quantile(x, 0.98, 0)
+    size = max(float(np.linalg.norm(hi - lo)), 1e-4)
+    return {"p": [float(c) for c in flip((lo + hi) / 2) + np.array([0, 0, 1.3 * size])], "yaw": 0.0, "pitch": 0.0}, size
+
+
+# ------------------------------------------------------------------------------------------ the renderer
+
+def rotations(q):
+    """Quaternions wxyz (N, 4) -> matrices (N, 3, 3)."""
+    w, x, y, z = torch.nn.functional.normalize(q, dim=-1).unbind(-1)
+    return torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+                        2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                        2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1).reshape(-1, 3, 3)
+
+
+def colours(sh, d):
+    """SH coefficients (N, K, 3) seen along the unit directions d (N, 3) -> colours (N, 3), up to degree 3."""
+    x, y, z = d.unbind(-1)
+    K = sh.shape[1]
+    b = [torch.full_like(x, C0)]
+    if K >= 4:
+        b += [-C1 * y, C1 * z, -C1 * x]
+    if K >= 9:
+        b += [1.0925484305920792 * x * y, -1.0925484305920792 * y * z, 0.31539156525252005 * (3 * z * z - 1),
+              -1.0925484305920792 * x * z, 0.5462742152960396 * (x * x - y * y)]
+    if K >= 16:
+        b += [-0.5900435899266435 * y * (3 * x * x - y * y), 2.890611442640554 * x * y * z,
+              -0.4570457994644658 * y * (5 * z * z - 1), 0.3731763325901154 * z * (5 * z * z - 3),
+              -0.4570457994644658 * x * (5 * z * z - 1), 1.445305721320277 * z * (x * x - y * y),
+              -0.5900435899266435 * x * (x * x - 3 * y * y)]
+    B = torch.stack(b, -1)
+    return ((B[:, :, None] * sh[:, :B.shape[1]]).sum(1) + 0.5).clamp_min(0)
+
+
+def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=1.0, stop=None):
+    """One picture: (colour (H, W, 3), coverage (H, W), distance along the view (H, W), 0 = nothing there).
+    g = {"xyz", "scale", "rot", "opacity", "sh"}, tensors on one device. Splats nearer than `near` are gone and fade
+    in up to twice that. stop() is called between the steps (it may raise to cancel)."""
+    dev = g["xyz"].device
+    right, up, fwd = axes(cam)
+    R = torch.tensor(np.stack([flip(right), flip(-up), flip(fwd)]), dtype=torch.float32, device=dev)  # x right, y down, z ahead
+    eye = torch.tensor(flip(cam["p"]), dtype=torch.float32, device=dev)
+    f = min(W, H) / 2 / math.tan(math.radians(fov) / 2)
+    img = torch.zeros((H * W, 3), device=dev)
+    dep = torch.zeros(H * W, device=dev)
+    logt = torch.zeros(H * W, device=dev)                       # log of the light that still gets through
+    c = (g["xyz"] - eye) @ R.T
+    ids = (c[:, 2] > near).nonzero().flatten()
+    if len(ids):
+        c = c[ids]
+        x, y, z = c.unbind(-1)
+        M = R[None] @ rotations(g["rot"][ids]) * (g["scale"][ids] * scale)[:, None, :]
+        S = M @ M.transpose(1, 2)
+        # the projection is linearised; far outside the picture that blows a splat up, so it is held at its edge
+        lx, ly = 1.3 * W / 2 / f, 1.3 * H / 2 / f
+        tx, ty = (x / z).clamp(-lx, lx), (y / z).clamp(-ly, ly)
+        J = torch.zeros((len(ids), 2, 3), device=dev)
+        J[:, 0, 0] = J[:, 1, 1] = f / z
+        J[:, 0, 2], J[:, 1, 2] = -f * tx / z, -f * ty / z
+        C = J @ S @ J.transpose(1, 2)
+        a, b, d = C[:, 0, 0] + LOWPASS, C[:, 0, 1], C[:, 1, 1] + LOWPASS
+        px, py = W / 2 + f * x / z, H / 2 + f * y / z
+        rx, ry = CUT * a.sqrt(), CUT * d.sqrt()
+        det = a * d - b * b
+        x0, x1 = (px - rx).floor().clamp(0, W), (px + rx).ceil().clamp(0, W)
+        y0, y1 = (py - ry).floor().clamp(0, H), (py + ry).ceil().clamp(0, H)
+        op = g["opacity"][ids].reshape(-1) * ((z - near) / near).clamp(0, 1)
+        ok = ((x1 > x0) & (y1 > y0) & (op > 1 / 512) & (det > 0) & torch.isfinite(det)).nonzero().flatten()
+        ok = ok[torch.argsort(z[ok], stable=True)]              # nearest first
+        ids, z, px, py, op = ids[ok], z[ok], px[ok], py[ok], op[ok]
+        ia, ib, id_ = d[ok] / det[ok], -b[ok] / det[ok], a[ok] / det[ok]
+        x0, y0, w, h = x0[ok].long(), y0[ok].long(), (x1 - x0)[ok].long(), (y1 - y0)[ok].long()
+        count = w * h
+        ends = torch.cumsum(count, 0)
+        rgb = colours(g["sh"][ids], torch.nn.functional.normalize(g["xyz"][ids] - eye, dim=-1))
+        lo, n, done = 0, len(ids), 0
+        while lo < n:
+            if stop:
+                stop()
+            hi = max(lo + 1, int(torch.searchsorted(ends, done + FRAGMENTS, right=True)))
+            k = torch.repeat_interleave(torch.arange(lo, hi, device=dev), count[lo:hi])     # the splat of every sample
+            off = torch.arange(len(k), device=dev) - (ends[k] - count[k] - done)
+            sx, sy = x0[k] + off % w[k], y0[k] + torch.div(off, w[k], rounding_mode="floor")
+            pix = sy * W + sx
+            dx, dy = sx + 0.5 - px[k], sy + 0.5 - py[k]
+            q = ia[k] * dx * dx + 2 * ib[k] * dx * dy + id_[k] * dy * dy
+            al = (op[k] * torch.exp(-0.5 * q)).clamp(max=0.9999)
+            use = ((q < CUT * CUT) & (al > 1 / 1024) & (logt[pix] > math.log(COVERED))).nonzero().flatten()
+            if len(use):
+                pix, o = torch.sort(pix[use], stable=True)      # by pixel; inside one the depth order stays
+                use = use[o]
+                al, k = al[use], k[use]
+                lg = torch.log1p(-al.double())
+                before = torch.cumsum(lg, 0) - lg
+                new = torch.ones_like(pix, dtype=torch.bool)
+                new[1:] = pix[1:] != pix[:-1]
+                before = (before - before[new][torch.cumsum(new, 0) - 1]).float()
+                weight = al * torch.exp(logt[pix] + before)
+                img.index_add_(0, pix, weight[:, None] * rgb[k])
+                dep.index_add_(0, pix, weight * z[k])
+                logt.index_add_(0, pix, lg.float())
+            done = int(ends[hi - 1])
+            lo = hi
+            if lo < n and float(logt.max()) < math.log(COVERED):     # EVERY pixel is covered
+                break
+    through = logt.exp()
+    cov = 1 - through
+    depth = torch.where(cov > 0.5, dep / cov.clamp_min(1e-6), torch.zeros_like(dep))
+    img = img + through[:, None] * torch.tensor(background, dtype=torch.float32, device=dev)
+    return img.clamp(0, 1).reshape(H, W, 3), cov.reshape(H, W), depth.reshape(H, W)
+
+
+def depth_pictures(depth):
+    """Distances of all frames (N, H, W; 0 = nothing) -> near = white, far = black. One range for the whole flight
+    (1 / distance, 2 % cut off at both ends), so the depth does not pump from frame to frame."""
+    hit = depth > 0
+    inv = torch.where(hit, 1 / depth.clamp_min(1e-6), torch.zeros_like(depth))
+    v = inv[hit]
+    if not len(v):
+        return inv
+    v = v[:: max(1, len(v) // 1_000_000)]
+    lo, hi = np.quantile(v.cpu().numpy(), [0.02, 0.98])
+    if hi - lo < 1e-9:
+        return hit.float()
+    return torch.where(hit, ((inv - float(lo)) / float(hi - lo)).clamp(0, 1), torch.zeros_like(inv))
+
+
+# ------------------------------------------------------------------------------------------ the sample
+
+def sample(step=0.02):
+    """A facade with an open door and a room behind it, and four views that fly in: (splats, views)."""
+    P, C, N = [], [], []
+    rng = np.random.default_rng(1)
+
+    def wall(o, u, v, w, h, colour, axis, hole=None):
+        a, b = (c.ravel() for c in np.meshgrid(np.arange(step / 2, w, step), np.arange(step / 2, h, step)))
+        if hole:
+            k = ~((a > hole[0]) & (a < hole[1]) & (b > hole[2]) & (b < hole[3]))
+            a, b = a[k], b[k]
+        P.append(np.asarray(o, float) + a[:, None] * np.asarray(u) + b[:, None] * np.asarray(v))
+        tile = ((np.floor(a / 0.25) + np.floor(b / 0.25)) % 2)[:, None]
+        C.append(np.clip(np.asarray(colour) * (0.65 + 0.35 * tile) + rng.normal(0, 0.02, (len(a), 3)), 0, 1))
+        s = np.full((len(a), 3), step * 0.6)
+        s[:, axis] = step * 0.05                                # flat against its wall
+        N.append(s)
+
+    X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+    wall((-2, 0, 0), X, Y, 4, 3, (0.95, 0.54, 0.35), 2, hole=(1.5, 2.5, 0, 2))
+    wall((-2, 0, -4), X, Y, 4, 3, (0.35, 0.55, 0.95), 2)
+    wall((-2, 0, -4), Z, Y, 4, 3, (0.63, 0.53, 0.72), 0)
+    wall((2, 0, -4), Z, Y, 4, 3, (0.4, 0.8, 0.5), 0)
+    wall((-2, 0, -4), X, Z, 4, 4, (0.5, 0.45, 0.4), 1)
+    wall((-2, 3, -4), X, Z, 4, 4, (0.85, 0.85, 0.8), 1)
+    xyz, rgb = flip(np.concatenate(P)), np.concatenate(C)
+    n = len(xyz)
+    t = (lambda a: torch.from_numpy(np.ascontiguousarray(a)).float())
+    g = {"xyz": t(xyz), "scale": t(np.concatenate(N)), "rot": t(np.tile([1.0, 0, 0, 0], (n, 1))),
+         "opacity": torch.full((n,), 0.98), "sh": t(((rgb - 0.5) / C0)[:, None, :])}
+    views = [{"p": [0.0, 1.5, 4.0], "yaw": 0.0, "pitch": 0.0}, {"p": [0.0, 1.4, 0.4], "yaw": 0.0, "pitch": 0.0},
+             {"p": [0.0, 1.5, -1.5], "yaw": 25.0, "pitch": 0.0}, {"p": [-0.5, 1.6, -2.4], "yaw": 80.0, "pitch": 4.0}]
+    return g, views

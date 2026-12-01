@@ -35,3 +35,7 @@
 - MKL colour transfer: Pitie & Kokaram 2007, as in the color-matcher library
   (github.com/hahnec/color-matcher); reimplemented in torch in `kubakub/ops.py`.
 - The Hanken Grotesk font in `web/fonts` keeps its own SIL Open Font License.
+- Splat flight (`kubakub/splat.py`, `web/kubakub_splat.js`): the projection, the low-pass and the colours by direction follow
+  "3D Gaussian Splatting for Real-Time Radiance Field Rendering" (Kerbl, Kopanas, Leimkuehler, Drettakis 2023,
+  repo-sam.inria.fr/fungraph/3d-gaussian-splatting). The splats' and cameras' frames follow ComfyUI core
+  comfy_extras/nodes_gaussian_splat.py (Comfy Org). The path's slopes: PCHIP (Fritsch and Butland 1984). Written new.

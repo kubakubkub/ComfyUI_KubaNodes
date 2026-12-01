@@ -4,6 +4,17 @@ Newest first. The numbered versions (0.1.1 and later) are the published ones, wr
 The dated entries below them are working notes from before the first release: file names and node names in them
 may have changed since.
 
+## 0.7.7 (not released yet)
+
+New:
+
+- **kubakub splat flight:** films a smooth camera flight through a gaussian splat, also from inside (through a door,
+  into a room). Look around and save views on the node (each with its own pause and speed) or record a
+  flight as you fly it, play it live, then render the pictures, a depth
+  video with one range for the whole flight, the alpha and the cameras. Works with ComfyUI's own splats (*Get Splat*
+  and others). With nothing connected it shows a sample room. Example `splat_flight.json`, described in
+  [docs/splat.md](docs/splat.md). Tests in `test_splat.py`.
+
 ## 0.7.6 (2026-12-01)
 
 A security update. Please update, above all if you run workflows from other people or open ComfyUI to other computers.
