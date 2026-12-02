@@ -39,6 +39,16 @@ check("workflows name LTX VAEs", bool(named))
 missing = sorted(n for n in named if n not in setup)
 check("setup downloads every LTX VAE the workflows load", not missing, ", ".join(missing))
 
+# ------------------------------------------------------------------ examples have no muted (2) or bypassed (4) nodes
+GREY_OK = {"director_h3_clips.json"}             # its delivery export stays bypassed on purpose
+grey = []
+for path in glob.glob(os.path.join(ROOT, "example_workflows", "*.json")):
+    if os.path.basename(path) in GREY_OK:
+        continue
+    wf = json.load(open(path, encoding="utf-8"))
+    grey += [f"{os.path.basename(path)}:{n.get('id')}" for n in wf.get("nodes", []) if n.get("mode") in (2, 4)]
+check("examples: every node switched on", not grey, ", ".join(grey))
+
 # ------------------------------------------------------------------ the notebook
 nb = json.load(open(os.path.join(ROOT, "colab", "try_kubakub.ipynb"), encoding="utf-8"))
 code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")

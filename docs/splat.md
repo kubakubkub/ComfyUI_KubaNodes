@@ -17,12 +17,26 @@ choose it in `model_file`.
 ## A splat from one picture
 
 **kubakub image to splat** makes a splat from one 360 panorama or one photo, with the depth of ComfyUI's MoGe nodes.
-Start with [`image_to_splat.json`](../example_workflows/image_to_splat.json); with nothing connected it shows a sample
-with two rooms.
+Start with [`image_to_splat.json`](../example_workflows/image_to_splat.json): choose any photo in *Load Image* and
+press Run. With nothing connected, **kubakub image to splat** shows a sample with two rooms.
 
-- **360 panorama** (twice as wide as high): *Load Image* and *Load MoGe Model* -> *Run MoGe Panorama Inference* ->
-  **kubakub image to splat** -> **kubakub splat flight**. You can look all around.
-- **Photo:** the same with *Run MoGe Inference*. It only shows what is ahead.
+- **Photo:** *Load Image* and *Load MoGe Model* -> *Run MoGe Inference* -> **kubakub image to splat** ->
+  **kubakub splat flight**. It only shows what is ahead.
+- **360 panorama** (twice as wide as high): the same with *Run MoGe Panorama Inference*. You can look all around.
+  A normal photo in the panorama node gives a broken splat.
+
+The example has two switches (ComfyUI's *If/Else Switch*):
+
+- **upscale the picture first** (on): SeedVR2 7B makes the picture twice as big before MoGe. Image to splat makes one
+  splat per pixel, so a bigger picture gives more splats and stays sharp when the camera comes close. In a test, a
+  1024 px photo gave 1.5 million splats, upscaled 6 million (about 1 minute more). For a picture over about 2000 px,
+  set its **scale_multiplier** to 1 or switch it off.
+- **upscale the film** (off): RelayVSR X2 makes the finished film twice as big and sharper, about 1.5 minutes for
+  5 seconds at 1280x720. It adds fine detail of its own. Upscaling the video with SeedVR2 instead is far too slow on a
+  12 GB card.
+
+Both use ComfyUI's own nodes and templates; the models are `seedvr2_7b_int8_convrot` + `seedvr2_ema_vae_fp16` and
+`relayvsr_x2_lightx2v_int8_convrot` + `relayvsr_flash_vae_x2_fp32`.
 
 Connected directly, the flight's own views start where the picture was taken.
 
@@ -30,6 +44,25 @@ Connected directly, the flight's own views start where the picture was taken.
 |---|---|
 | `detail` | the longer side in splats, never more than the picture has; a panorama at 2048 makes about 1.6 million splats |
 | `behind_edges` | how far surfaces go on behind the things in front of them, in degrees; closes the gaps when the camera moves; 0 = off |
+| `quality` | `fast`: one splat per pixel, in seconds. `tuned` (a photo): splats of every size, trained against the photo, about one minute; see below |
+
+### quality tuned
+
+`fast` makes one small splat per pixel: sharp from where the picture was taken, but up close it looks like a point
+cloud. `tuned` makes a splat as a trained one looks: large soft splats on calm surfaces (sky, plaster, floors), small
+ones on detail and edges, with opacity and size of their own. It splits the picture wherever colour or depth change,
+lays one flat splat on the surface MoGe measured there, and then trains them against the photo on the graphics card
+(120 steps), as 3D gaussian splatting does. MoGe's depth keeps the splats on the surface, and two slightly turned
+cameras keep them from turning into flat cut-outs that only work from the photo.
+
+- About one minute on a 12 GB card, using up to about 8 GB; it shows a progress bar and can be cancelled.
+- Half the splats of `fast`, closer to the photo, no blocks or grain in calm areas; it holds when the camera moves a
+  little or flies forward.
+- The picture is made at most 1024 px on the longer side for it (time and memory grow with the size), so with
+  `tuned` the upscale before MoGe matters less.
+- A photo only: a 360 panorama is made with `fast`, and the report says so.
+- What the photo does not show stays missing, as with `fast`. Fine branches against the sky tear apart from the side
+  with both: MoGe cannot give every twig its own depth.
 
 **Stay near the place of the picture.** The splat only has what the picture shows; behind things there is a soft guess.
 In a test with a real panorama of a house, half a metre towards a doorway looked good, one metre was blurred beside
@@ -90,7 +123,8 @@ Run the node once, then fly on the node:
 
 The camera goes through all views in order. Between two views it never goes further to a side, up or down than
 those two views, so it does not swing into a door frame. Put one view in front of a door and one behind it. The views
-are saved with the workflow. With no view, the node flies slowly towards the splat; with one, the camera stands still.
+are saved with the workflow. With no view, the node flies its own flight, chosen in `motion` (slowly towards the
+splat, a wiggle, a turn, an orbit or a rise); with one, the camera stands still.
 
 `seconds` is the whole flight, pauses included: a slower stretch or a pause takes its time from the rest. The camera
 slows down by itself before a pause. Pauses take at most 90 % of the flight; the node says when they are too long.
@@ -122,6 +156,7 @@ that change with the direction.
 | `fps` | frames per second |
 | `splat_size` (more settings) | larger closes small holes, smaller is crisper; 1 = as it is |
 | `background` (more settings) | what shows where the splat has nothing |
+| `motion` | the node's own flight when no view is saved: `ahead` slowly forwards, `wiggle` a small step to each side and back, `turn left` / `turn right` stands and turns, `orbit left` / `orbit right` goes around what is ahead, `rise` goes up and looks down at it. Saved views or a recording are flown instead (the report says so) |
 
 ## Outputs
 

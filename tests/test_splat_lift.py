@@ -73,6 +73,41 @@ photo, _ = sl.lift(prgb, pdist, prays, ppx, False, 10)
 bad, empty = wrong(photo, cam(), 40.0)             # inside what the photo shows
 check("photo from its place: the true picture", bad < 5 and empty < 0.5, f"wrong {bad:.1f} %, empty {empty:.2f} %")
 
+# ---- quality tuned (kubakub/splat_tune.py), small, on the processor
+from kubakub import splat_tune as st  # noqa: E402
+tw, th, tf = 160, 100, 0.6
+trays, tpx, _ = sl.photo_rays(tw, th, tf, tf * tw / th)
+trgb, tdist = sl.trace((0, 0, 0), trays)
+tstart, tfront = st.start(trgb, tdist, trays, tpx, 10.0)
+check("tuned: blocks make fewer splats than pixels", tfront < 0.7 * tw * th, f"{tfront} for {tw * th} pixels")
+torch.manual_seed(0)
+tK = (tf * tw, tf * tw, tw / 2, th / 2)
+with torch.inference_mode():                           # as ComfyUI runs a node
+    tstart = {k: v.clone() for k, v in tstart.items()}
+    tuned, tnotes = st.tune(tstart, tfront, trgb, tdist * trays[..., 2], np.ones(tdist.shape, bool), tK,
+                            float(np.median(tdist)), 60, torch.device("cpu"))
+psnr = [float(v) for v in tnotes[0].split("view ")[1].replace(" dB", "").split(" -> ")]
+check("tuned: closer to the photo than at the start", psnr[1] > psnr[0] + 1.5, tnotes[0])
+fine = all(bool(torch.isfinite(v).all()) for v in tuned.values())
+check("tuned: only numbers, opacities 0..1, rotations of length 1",
+      fine and 0 <= float(tuned["opacity"].min()) and float(tuned["opacity"].max()) <= 1
+      and float((tuned["rot"].norm(dim=-1) - 1).abs().max()) < 1e-4)
+own = sp.render({k: v.float() for k, v in tuned.items()}, cam(), tw, th, float(np.degrees(2 * np.arctan(0.5 / (tf * tw / th)))))[0]
+own_db = 10 * np.log10(1 / float(((own.numpy() - trgb) ** 2).mean()))
+check("tuned: the flight's renderer sees what the training saw", abs(own_db - psnr[1]) < 1.0,
+      f"{own_db:.1f} dB / {psnr[1]:.1f} dB")
+stopped = []
+def _stop():
+    if len(stopped) > 2:
+        raise InterruptedError("stop")
+    stopped.append(1)
+try:
+    st.tune(tstart, tfront, trgb, tdist * trays[..., 2], np.ones(tdist.shape, bool), tK, float(np.median(tdist)), 30,
+            torch.device("cpu"), stop=_stop)
+    check("tuned: can be cancelled", False)
+except InterruptedError:
+    check("tuned: can be cancelled", True)
+
 # ---- the splats
 for name, g in (("panorama", two), ("photo", photo)):
     fine = all(bool(torch.isfinite(v).all()) for v in g.values())

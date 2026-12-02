@@ -206,6 +206,36 @@ m = Rotation.from_quat([q["quaternion"][k] for k in "xyzw"]).as_matrix()
 check("camera_info is for the splat as it came in, with the roll", np.allclose([q["position"][k] for k in "xyz"], eye) and np.allclose(m, np.stack([r_, u_, -f_], 1)))
 lv, lsize = sp.first_view(tilted["xyz"], LEV)
 check("the first view of a level splat is in front of it", float((sp.render(tilted, lv, 160, 90, level=LEV)[1] > 0.5).float().mean()) > 0.05 and lv["yaw"] == 0)
+# ---- the live view over its limit: what is near and looks large wins, not the far sky of a picture
+near_n, sky_n = 3000, 3000
+near_xyz = torch.rand(near_n, 3) * torch.tensor([2.0, 1.0, 1.0]) + torch.tensor([-1.0, 0.0, 2.0])   # 2..3 ahead
+sky_xyz = torch.rand(sky_n, 3) * torch.tensor([200.0, 100.0, 1.0]) + torch.tensor([-100.0, -100.0, 100.0])
+pv = {"xyz": torch.cat([near_xyz, sky_xyz]), "scale": torch.cat([torch.full((near_n, 3), 0.004), torch.full((sky_n, 3), 0.16)]),          # one pixel from the camera, as near
+      "rot": torch.tensor([[1.0, 0, 0, 0]]).repeat(near_n + sky_n, 1), "opacity": torch.full((near_n + sky_n,), 0.98),
+      "sh": torch.zeros(near_n + sky_n, 1, 3)}
+b, kept = sp.preview_bytes(pv, limit=3000, eye=[0.0, 0.0, 0.0])
+ys = np.frombuffer(b, "<f4").reshape(-1, 12)[:, 2]                       # z in the world = -z of the splats
+check("live view over its limit: the near splats are kept, not only the far sky", kept == 3000 and float((ys > -10).mean()) > 0.3,
+      f"{float((ys > -10).mean()) * 100:.0f} % near")
+# ---- the node's own flight as a motion preset
+s0 = {"p": [0.5, 0.2, 3.0], "yaw": 10.0, "pitch": -5.0}
+base = sp.ahead(s0, 1.0)
+P0 = np.array(s0["p"])
+centre = P0 + sp.axes(s0)[2] * 2.0
+look = (lambda v: float(np.dot(sp.axes(v)[2], (centre - np.array(v["p"])) / np.linalg.norm(centre - np.array(v["p"])))))
+mv = {m: sp.motion_views(base, m, 2.0) for m in sp.MOTIONS}
+check("motion ahead = the flight as before", mv["ahead"] == base)
+check("every motion starts where the flight starts", all(v[0] == s0 for v in mv.values()))
+check("turn: stays in place and turns 25 degrees each way",
+      np.allclose(mv["turn left"][1]["p"], s0["p"]) and mv["turn right"][1]["yaw"] - s0["yaw"] == 25 and mv["turn left"][1]["yaw"] - s0["yaw"] == -25)
+check("orbit: the same distance from the middle, still looking at it, to the named side",
+      all(abs(np.linalg.norm(np.array(mv[m][1]["p"]) - centre) - 2.0) < 1e-6 and look(mv[m][1]) > 0.9999 for m in ("orbit left", "orbit right"))
+      and np.dot(np.array(mv["orbit right"][1]["p"]) - P0, sp.axes(s0)[0]) > 0 > np.dot(np.array(mv["orbit left"][1]["p"]) - P0, sp.axes(s0)[0]))
+check("wiggle: to both sides and back, looking at the middle",
+      mv["wiggle"][-1] == s0 and all(look(v) > 0.9999 for v in mv["wiggle"][1:3])
+      and np.dot(np.array(mv["wiggle"][1]["p"]) - P0, sp.axes(s0)[0]) > 0 > np.dot(np.array(mv["wiggle"][2]["p"]) - P0, sp.axes(s0)[0]))
+check("rise: up, looking down at the middle", mv["rise"][1]["p"][1] > s0["p"][1] and look(mv["rise"][1]) > 0.9999)
+check("a motion flies: the path moves or turns", all(len({(tuple(round(c, 6) for c in v["p"]), round(v["yaw"], 6)) for v in sp.path(m_v, 12)}) > 2 for m_v in mv.values()))
 check("the level is read and kept in range", sp.level_of('{"level":[-23.4,999]}') == (-23.4, 180) and all(sp.level_of(x) == (0, 0) for x in ("", "[]", {"level": 5}, {"level": [1]}, {"level": ["x", None]})))
 
 PLANS = ["", "{oops", "[]", "5", '"x"', json.dumps(V), json.dumps({"views": V, "level": [3, "x"]}),

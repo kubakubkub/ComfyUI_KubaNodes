@@ -236,6 +236,32 @@ def own_views(first, size):
     return ahead(first, 0.5 * size)
 
 
+MOTIONS = ("ahead", "wiggle", "turn left", "turn right", "orbit left", "orbit right", "rise")
+
+
+def motion_views(base, motion, reach):
+    """The node's own flight as one of MOTIONS. base = the views of 'ahead' (it starts at base[0]); reach = how far
+    ahead the place is that the camera keeps in the middle while it moves (wiggle, orbit, rise)."""
+    if motion not in MOTIONS or motion == "ahead" or not base:
+        return base
+    s = base[0]
+    p, (right, up, fwd) = np.asarray(s["p"], np.float64), axes(s)
+    yaw, pitch, D = float(s["yaw"]), float(s["pitch"]), max(float(reach), 1e-6)
+    centre = p + fwd * D
+    view = (lambda q, y, pt: {"p": [float(c) for c in q], "yaw": y, "pitch": pt})
+    if motion == "wiggle":                               # a small step to each side, still looking at the middle
+        r = 0.05 * D
+        a = math.degrees(math.atan2(r, D))
+        return [s, view(p + right * r, yaw - a, pitch), view(p - right * r, yaw + a, pitch), s]
+    if motion in ("turn left", "turn right"):            # stands and turns
+        return [s, view(p, yaw + (25.0 if motion == "turn right" else -25.0), pitch)]
+    if motion in ("orbit left", "orbit right"):          # around the middle, at the same distance
+        y = yaw + (-15.0 if motion == "orbit right" else 15.0)
+        return [s, view(centre - axes({"yaw": y, "pitch": pitch})[2] * D, y, pitch)]
+    h = 0.3 * D                                          # rise: up, looking down at the middle
+    return [s, view(p + up * h, yaw, pitch - math.degrees(math.atan2(h, D)))]
+
+
 # ------------------------------------------------------------------------------------------ the splats
 
 def packed(xyz, scale, rot, opacity, rgb):
@@ -245,13 +271,19 @@ def packed(xyz, scale, rot, opacity, rgb):
             "sh": t(((rgb - 0.5) / C0)[:, None, :])}
 
 
-def preview_bytes(g, limit=PREVIEW_SPLATS):
+def preview_bytes(g, limit=PREVIEW_SPLATS, eye=None):
     """The splats for the live view: per splat 12 float32 in the world (Y up) = x y z opacity, covariance xx xy xz yy,
-    yz zz and the base colour as 2 values (r + 256 g, b)."""
+    yz zz and the base colour as 2 values (r + 256 g, b). Over `limit`, the ones that look largest from `eye` (the
+    splats' frame; None = their middle) are kept: by size in the world, a far sky of a picture would win over
+    everything near."""
     s = g["scale"].sort(-1).values
     idx = torch.arange(len(s))
     if len(s) > limit:
-        idx = torch.topk(g["opacity"] * s[:, 1] * s[:, 2], limit).indices.sort().values
+        x = g["xyz"].float()
+        at = torch.as_tensor(eye, dtype=x.dtype) if eye is not None else x[:: max(1, len(x) // 100_000)].median(0).values
+        d2 = ((x - at) ** 2).sum(-1)
+        d2 = d2.clamp_min(float(d2.median()) * 1e-4 + 1e-12)
+        idx = torch.topk(g["opacity"] * s[:, 1] * s[:, 2] / d2, limit).indices.sort().values
     turn = torch.tensor([1.0, -1.0, -1.0])
     M = turn[None, :, None] * rotations(g["rot"][idx]) * g["scale"][idx][:, None, :]
     S = M @ M.transpose(1, 2)

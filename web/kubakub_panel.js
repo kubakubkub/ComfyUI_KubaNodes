@@ -16,8 +16,13 @@ export function nodeWide(w) {
 export function inputSource(node, names) {
   const seen = new Set(), out = [];
   const walk = (n, i, name) => {
-    const l = n.inputs?.[i]?.link != null ? n.getInputLink?.(i) : null; if (!l) return;
-    const from = n.getInputNode?.(i); out.push(`${name}<${l.origin_id}.${l.origin_slot}`);
+    // a node without a graph (some switch and subgraph nodes after a run) makes ComfyUI's getInputLink throw: the
+    // walk then stops there instead of breaking the panel
+    if (!n?.graph || n.inputs?.[i]?.link == null) return;
+    let l = null, from = null;
+    try { l = n.getInputLink?.(i); from = l ? n.getInputNode?.(i) : null; } catch { return; }
+    if (!l) return;
+    out.push(`${name}<${l.origin_id}.${l.origin_slot}`);
     if (!from || seen.has(from.id)) return; seen.add(from.id);
     out.push(`${from.id} ${from.type} ${from.mode || 0} ` + JSON.stringify((from.widgets || []).filter(w => w.serialize !== false && w.options?.serialize !== false
       && ["string", "number", "boolean"].includes(typeof w.value)).map(w => [w.name, w.value])));

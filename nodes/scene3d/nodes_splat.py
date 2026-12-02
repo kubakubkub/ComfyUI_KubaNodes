@@ -44,8 +44,8 @@ def splats_of(splat):
     return g, notes
 
 
-def preview_file(g):
-    data, n = sp.preview_bytes(g)
+def preview_file(g, eye=None):
+    data, n = sp.preview_bytes(g, eye=eye)
 
     def write(path):
         with open(path, "wb") as f:
@@ -91,6 +91,11 @@ class KUBA_SplatFlight(io.ComfyNode):
                                tooltip="Makes every splat larger (closes small holes) or smaller. 1 = as it is."),
                 io.Color.Input("background", default="#000000", advanced=True,
                                tooltip="What shows where the splat has nothing."),
+                io.Combo.Input("motion", options=list(sp.MOTIONS), default="ahead",
+                               tooltip="The node's own flight, when no view is saved: ahead = slowly forwards; wiggle = a "
+                                       "small step to each side; turn left / right = stands and turns; orbit left / right = "
+                                       "around what is ahead; rise = up, looking down at it. Saved views or a recording "
+                                       "are flown instead."),
             ],
             outputs=[
                 io.Image.Output("images"),
@@ -104,7 +109,7 @@ class KUBA_SplatFlight(io.ComfyNode):
 
     @classmethod
     def execute(cls, splat=None, views="", seconds=5.0, width=1280, height=720, fov=60.0, ease="smooth", fps=25.0,
-                splat_size=1.0, background="#000000") -> io.NodeOutput:
+                splat_size=1.0, background="#000000", motion="ahead") -> io.NodeOutput:
         t0 = time.perf_counter()
         own = None
         if splat is None:
@@ -122,13 +127,18 @@ class KUBA_SplatFlight(io.ComfyNode):
             own = home                                   # `first` stays: it is what 'whole splat' shows
             notes.append("a splat from a picture: the node's own flight starts where it was taken")
         near = NEAR * size
+        reach = most / 6 if home and most else 1.3 * size  # what the camera keeps in the middle (a picture: its place)
+        moved = (lambda v: sp.motion_views(v, motion, reach)) if splat is not None else (lambda v: v)
         meta = {"total": len(g["xyz"]), "size": size, "near": near, "first": first,
-                "views": own or sp.own_views(first, size), "sample": own is not None}   # sample = the live view flies these views
-        own = [sp.relevel(v, (0, 0), level) for v in own] if own else sp.own_views(sp.first_view(xyz, level, most)[0], size)
+                "views": moved(own or sp.own_views(first, size)),
+                "sample": own is not None or (splat is not None and motion != "ahead")}   # sample = the live view flies these views
+        own = moved([sp.relevel(v, (0, 0), level) for v in own] if own else sp.own_views(sp.first_view(xyz, level, most)[0], size))
         if any(level):
             notes.append(f"level: turned by {level[0]:g} and {level[1]:g} degrees")
         saved, rec = sp.views_of(views), sp.recording_of(views)
         n = max(1, int(round(float(seconds) * float(fps))))
+        if (rec or saved) and motion != "ahead":
+            notes.append(f"motion {motion}: not used, your {'recording' if rec else 'views'} are flown")
         if rec:
             cams = sp.replay(rec, n, ease)
             notes.append(f"your recorded flight ({rec['seconds']:g} s when you flew it)")
@@ -136,7 +146,8 @@ class KUBA_SplatFlight(io.ComfyNode):
             cams = sp.path(saved or own, n, ease, size, float(seconds))
             wait = sum(v.get("hold", 0) for v in saved)
             if not saved:
-                notes.append("no view saved: the node's own flight (save your views or record on the node)")
+                notes.append(f"no view saved: the node's own flight, {motion} (save your views or record on the node)"
+                             if splat is not None else "no view saved: the node's own flight (save your views or record on the node)")
             elif len(saved) == 1:
                 notes.append("one view: the camera stands still (add a second one to fly)")
             elif wait > sp.MAX_HOLD * float(seconds):
@@ -168,7 +179,7 @@ class KUBA_SplatFlight(io.ComfyNode):
             if float((alpha[f] > 0.5).float().mean()) < 0.02:
                 notes.append(f"frame {f + 1} sees almost nothing (under 2 %): move the view before or after it")
                 break
-        file = preview_file(g)
+        file = preview_file(g, sp.flip(meta["views"][0]["p"]) if meta.get("views") else None)  # largest as seen from the start
         if file["n"] < len(g["xyz"]):
             notes.append(f"the live view shows {file['n']:,} of them, the render all")
         meta["splats"] = file
