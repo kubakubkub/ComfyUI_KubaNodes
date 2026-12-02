@@ -1,7 +1,8 @@
 // The camera path of kubakub splat flight, the same formulas as kubakub/splat.py (path, steadied, ramp, replay,
-// axes, upright, relevel, pose): keep both in step (tests/test_splat.py compares them). No imports, so the test can run this file on its own.
+// axes, upright, relevel, pose, first_view, own_views, views_of, recording_of, level_of): keep both in step (tests/test_splat.py compares them). No imports, so the test can run this file on its own.
 
-const MAX_HOLD = 0.9;                                 // the holds take at most this part of the flight
+export const MAX_VIEWS = 64, MAX_KEYS = 600;
+export const MAX_HOLD = 0.9;                                 // the holds take at most this part of the flight
 const COLS = [0, 1, 2, 3, 4];                         // x, y, z, yaw, pitch
 const cam = k => ({ p: [k[0], k[1], k[2]], yaw: k[3], pitch: k[4] });
 
@@ -36,6 +37,28 @@ function curve(u, K, soft) {                          // x (0..1) => the camera 
     return cam(COLS.map(c => (2 * s3 - 3 * s2 + 1) * K[i][c] + (s3 - 2 * s2 + s) * h[i] * m[c][i]
       + (3 * s2 - 2 * s3) * K[i + 1][c] + (s3 - s2) * h[i] * m[c][i + 1]));
   };
+}
+
+const num = (v, d = 0, lo = -1e6, hi = 1e6) => {        // as splat._num
+  const x = typeof v === "number" || typeof v === "boolean" ? +v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d;
+};
+const isDict = v => !!v && typeof v === "object" && !Array.isArray(v);
+
+// the node's plan (the views widget) -> {views, path: {keys, seconds, steady} or null, use, level}; read with the same
+// limits as the render (splat.views_of, recording_of, level_of); the path is kept also when the views are used
+export function readPlan(text) {
+  let v = null; try { v = typeof text === "string" && text.trim() ? JSON.parse(text) : null; } catch { v = null; }
+  const raw = Array.isArray(v) ? v : isDict(v) ? v.views : null, r = isDict(v) ? v.path : null;
+  const views = (Array.isArray(raw) ? raw : []).filter(x => isDict(x) && Array.isArray(x.p) && x.p.length === 3).map(x => {
+    const hold = num(x.hold, 0, 0, 30), pace = num(x.pace, 1, 0.25, 4);
+    return { p: x.p.map(c => num(c)), yaw: num(x.yaw), pitch: num(x.pitch, 0, -89, 89), ...(hold ? { hold } : {}), ...(pace !== 1 ? { pace } : {}) };
+  }).slice(0, MAX_VIEWS);
+  const keys = (isDict(r) && Array.isArray(r.keys) ? r.keys.slice(0, MAX_KEYS) : []).filter(k => Array.isArray(k) && k.length === 5)
+    .map(k => [...k.slice(0, 4).map(c => num(c)), num(k[4], 0, -89, 89)]);
+  const path = keys.length > 1 ? { keys, seconds: num(r.seconds, 5, 0.1, 120), steady: num(r.steady, 0.3, 0, 2) } : null;
+  const l = isDict(v) ? v.level : null, level = Array.isArray(l) && l.length === 2 ? l.map(x => num(x, 0, -180, 180)) : [0, 0];
+  return { views, path, use: path && v.use === "recorded" ? "recorded" : "views", level };
 }
 
 // views [{p: [x, y, z], yaw, pitch, hold, pace}] -> a function (0..1 of the flight) => the camera there; its .times =
@@ -107,6 +130,19 @@ const back = (T, v) => [0, 1, 2].map(i => T[0][i] * v[0] + T[1][i] * v[1] + T[2]
 export function relevel(cam, old, now) {
   const A = upright(old), B = upright(now), go = v => turn(B, back(A, v)), f = go(axes(cam)[2]), deg = 180 / Math.PI;
   return { ...cam, p: go(cam.p), yaw: Math.atan2(f[0], -f[2]) * deg, pitch: Math.max(-89, Math.min(89, Math.asin(Math.max(-1, Math.min(1, f[1]))) * deg)) };
+}
+
+// the whole splat from the front; first and size are the render's for level 0 (splat.first_view)
+export function whole({ first, size }, level) {
+  const q = turn(upright(level), [first.p[0], first.p[1], first.p[2] - 1.3 * size]);
+  return { p: [q[0], q[1], q[2] + 1.3 * size], yaw: 0, pitch: 0 };
+}
+
+// no view saved: the render's own flight (meta.sample = meta.views are that flight, else slowly towards the splat)
+export function ownViews(meta, level) {
+  if (meta.sample) return meta.views.map(v => relevel(v, [0, 0], level));
+  const v = whole(meta, level);
+  return [v, { ...v, p: [v.p[0], v.p[1], v.p[2] - 0.5 * meta.size] }];
 }
 
 // [position, right, up, forward] of a camera of the level world, in the file's world

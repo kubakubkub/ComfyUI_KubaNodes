@@ -14,6 +14,47 @@ and a ready flight through its door.
 ComfyUI uploads files of up to 100 MB. Put a larger file into ComfyUI's `input/3d` folder yourself, press **R** and
 choose it in `model_file`.
 
+## A splat from one picture
+
+**kubakub image to splat** makes a splat from one 360 panorama or one photo, with the depth of ComfyUI's MoGe nodes.
+Start with [`image_to_splat.json`](../example_workflows/image_to_splat.json); with nothing connected it shows a sample
+with two rooms.
+
+- **360 panorama** (twice as wide as high): *Load Image* and *Load MoGe Model* -> *Run MoGe Panorama Inference* ->
+  **kubakub image to splat** -> **kubakub splat flight**. You can look all around.
+- **Photo:** the same with *Run MoGe Inference*. It only shows what is ahead.
+
+Connected directly, the flight's own views start where the picture was taken.
+
+| Setting | What it does |
+|---|---|
+| `detail` | the longer side in splats, never more than the picture has; a panorama at 2048 makes about 1.6 million splats |
+| `behind_edges` | how far surfaces go on behind the things in front of them, in degrees; closes the gaps when the camera moves; 0 = off |
+
+**Stay near the place of the picture.** The splat only has what the picture shows; behind things there is a soft guess.
+In a test with a real panorama of a house, half a metre towards a doorway looked good, one metre was blurred beside
+the door frame, and in the doorway large parts were missing. The distances of a panorama have no real unit. Where MoGe
+finds no depth (sky, windows) the picture is put far behind everything; it does not count for the size of the place,
+so outdoors the speeds of the flight fit the street around the camera.
+
+On the processor, start ComfyUI with `--fp32-text-enc`: in half precision MoGe can give no usable depth there, and
+*Run MoGe Panorama Inference* can then run for hours.
+
+## From the flight to the final video
+
+| Connect | To | What for |
+|---|---|---|
+| `images` and `fps` | **kubakub motion guide** (`guide`, `fps`) | a video model (LTX, H3) repaints the flight and follows the camera; the prompt says what the place looks like |
+| `images`, `fps`, `alpha` | **kubakub export video / frames** | a delivery file; ProRes 4444 and PNG keep the holes transparent |
+
+Example: [`splat_to_video.json`](../example_workflows/splat_to_video.json) (it needs the LTX 2.5 models).
+
+- **negative** of motion guide avoids "camera movement, zoom, pan" by default. Take these words out for a flight, as the
+  example does, and describe the camera move in the prompt.
+- **Only fill the holes:** `alpha` -> *Invert Mask* -> `repaint_mask`. `alpha` is white where the splat is,
+  `repaint_mask` is white where the model's picture is shown.
+- motion guide uses at most 121 frames (`max_frames`): about 4.8 seconds at 25 fps.
+
 ## A scan of a room
 
 From outside, a scan of a room is only a cloud. **go inside** puts the camera in an open place with something around
@@ -90,7 +131,7 @@ that change with the direction.
 | `depth` | near = white, far or nothing = black; one range for the whole flight, so it does not pump, and short close-ups do not make the rest black |
 | `alpha` | white where the splat is, black where it has holes |
 | `fps` | for *Create Video* |
-| `cameras` | one camera per frame, for ComfyUI's camera nodes |
+| `cameras` | one camera per frame, for ComfyUI's camera nodes; `fov` over the shorter side (as Render Splat reads it) and `aspect` |
 | `report` | how many splats and frames, how long it took, and what to look at |
 
 ## How it draws

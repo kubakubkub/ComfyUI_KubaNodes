@@ -1,0 +1,113 @@
+"""kubakub image to splat: a picture or a 360 panorama and its depth (ComfyUI's MoGe nodes) become a gaussian splat."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+import cv2
+import numpy as np
+
+from comfy_api.latest import Types, io
+
+from ...kubakub import splat as sp
+from ...kubakub import splat_lift as sl
+from ...kubakub.io_types import SplatType
+
+log = logging.getLogger("KUBA.regions")
+
+Geometry = io.Custom("MOGE_GEOMETRY")              # ComfyUI's own (Run MoGe Inference, Run MoGe Panorama Inference)
+
+
+def picture_of(geometry, detail):
+    """MoGe's geometry -> (picture, distances, where they count, rays, pixel sizes, is a panorama, notes). Of a batch
+    the first one. MoGe's panoramas have no intrinsics; their depth is already the distance."""
+    notes = []
+    if "depth" not in geometry or "image" not in geometry:
+        raise ValueError("image to splat: this MoGe geometry has no picture or no depth.")
+    if int(geometry["depth"].shape[0]) > 1:
+        notes.append(f"the batch has {int(geometry['depth'].shape[0])} pictures: the first one is used")
+    rgb = geometry["image"][0, ..., :3].detach().float().cpu().numpy()
+    depth = geometry["depth"][0].detach().float().cpu().numpy()
+    ok = geometry["mask"][0].detach().cpu().numpy() > 0 if geometry.get("mask") is not None else np.ones(depth.shape, bool)
+    pano = geometry.get("intrinsics") is None
+    h, w = depth.shape
+    k = min(1.0, detail / max(h, w))
+    if pano and abs(w / h - 2) > 0.02:
+        notes.append(f"a 360 panorama is twice as wide as high, this one is {w}x{h}: it will look stretched")
+    size = (max(16, round(w * k)), max(16, round(h * k)))
+    if rgb.shape[:2] != size[::-1]:
+        rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+    if (w, h) != size:                                  # no mix of near and far at the edges
+        depth = cv2.resize(depth, size, interpolation=cv2.INTER_NEAREST)
+        ok = cv2.resize(ok.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+    if pano:
+        rays, px = sl.pano_rays(*size)
+        return rgb, depth, ok, rays, px, True, notes
+    K = geometry["intrinsics"][0].detach().float().cpu().numpy()
+    rays, px, length = sl.photo_rays(*size, K[0, 0], K[1, 1], K[0, 2], K[1, 2])
+    return rgb, depth * length, ok, rays, px, False, notes
+
+
+class KUBA_ImageToSplat(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="KUBA_ImageToSplat",
+            display_name="kubakub image to splat",
+            category="kubakub/3d/scene",
+            search_aliases=["gaussian splat", "picture to splat", "photo to splat", "panorama to splat", "360", "moge",
+                            "depth to splat", "3dgs"],
+            description=("Makes a gaussian splat from one picture or one 360 panorama, for kubakub splat flight. Load MoGe "
+                         "Model -> Run MoGe Panorama Inference (a photo: Run MoGe Inference) -> this node -> splat flight. "
+                         "The flight then starts where the picture was taken. Nothing is made up: it shows what the "
+                         "picture shows, so stay near that place; behind things there is only a soft guess. A panorama "
+                         "lets you look all around, a photo only ahead. Nothing connected: a sample with two rooms."),
+            inputs=[
+                Geometry.Input("moge_geometry", optional=True,
+                               tooltip="From Run MoGe Panorama Inference (360) or Run MoGe Inference (a photo). The picture "
+                                       "comes with it."),
+                io.Int.Input("detail", default=2048, min=256, max=4096, step=64,
+                             tooltip="The longer side in splats; a picture that is smaller keeps its own size. A panorama: "
+                                     "2048 = about 1.6 million splats, 4096 = about 6.5 million (slow); the ones behind "
+                                     "edges come on top."),
+                io.Float.Input("behind_edges", default=10.0, min=0.0, max=45.0, step=1.0,
+                               tooltip="How far surfaces go on behind the things in front of them, in degrees. Closes the "
+                                       "black gaps when the camera moves. 0 = off."),
+            ],
+            outputs=[
+                SplatType.Output("splat", tooltip="For kubakub splat flight, or ComfyUI's splat nodes."),
+                io.String.Output("report"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, moge_geometry=None, detail=2048, behind_edges=10.0) -> io.NodeOutput:
+        t0 = time.perf_counter()
+        if moge_geometry is None:
+            rgb, depth = sl.sample(min(int(detail), 1024))
+            rays, px = sl.pano_rays(*rgb.shape[1::-1])
+            ok, pano, notes = np.ones(depth.shape, bool), True, ["nothing connected: the sample with two rooms"]
+        else:
+            rgb, depth, ok, rays, px, pano, notes = picture_of(moge_geometry, int(detail))
+        dist, none, far = sl.clean(depth, ok)
+        if none > 0.001:
+            notes.append(f"{none * 100:.1f} % has no depth (sky, windows): put far behind everything")
+        g, first = sl.lift(rgb, dist, rays, px, pano, float(behind_edges))
+        n = len(g["xyz"])
+        splat = Types.SPLAT(g["xyz"][None], g["scale"][None], g["rot"][None], g["opacity"][None, :, None], g["sh"][None])
+        # for splat flight: it starts where the picture was taken, and the sky (put far away) does not count for the size of
+        # the place. Any node that changes the splat makes a new one without these.
+        real = dist < 0.5 * far
+        middle = float(np.median(dist[real] if real.any() else dist))
+        splat.kubakub_views = sp.ahead({"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}, 0.15 * middle)
+        splat.kubakub_solid = g["xyz"].norm(dim=-1) < 0.5 * far
+        splat.kubakub_scale = 6.0 * middle               # the size of the place: speeds and the near limit follow it
+        report = "\n".join([f"{'a panorama' if pano else 'a photo'} {rgb.shape[1]}x{rgb.shape[0]}: {n:,} splats "
+                            f"({n - first:,} of them behind edges) in {time.perf_counter() - t0:.1f} s", *notes])
+        log.info("[KUBA image to splat] %s", report.replace("\n", " | "))
+        return io.NodeOutput(splat, report)
+
+
+NODE_CLASS_MAPPINGS = {"KUBA_ImageToSplat": KUBA_ImageToSplat}
+NODE_DISPLAY_NAME_MAPPINGS = {"KUBA_ImageToSplat": "kubakub image to splat"}

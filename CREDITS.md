@@ -38,4 +38,7 @@
 - Splat flight (`kubakub/splat.py`, `web/kubakub_splat.js`): the projection, the low-pass and the colours by direction follow
   "3D Gaussian Splatting for Real-Time Radiance Field Rendering" (Kerbl, Kopanas, Leimkuehler, Drettakis 2023,
   repo-sam.inria.fr/fungraph/3d-gaussian-splatting). The splats' and cameras' frames follow ComfyUI core
-  comfy_extras/nodes_gaussian_splat.py (Comfy Org). The path's slopes: PCHIP (Fritsch and Butland 1984). Written new.
+  comfy_extras/nodes_gaussian_splat.py (Comfy Org). The path's slopes: PCHIP (Fritsch and Butland 1984; in Python SciPy's). The rest is written new.
+- Image to splat (`kubakub/splat_lift.py`): takes the depth of MoGe (Microsoft) from ComfyUI core's MoGe nodes; the
+  axes of its panoramas follow ComfyUI core comfy_extras/nodes_moge.py (Comfy Org). Two layers of splats from one
+  picture: the idea is also in Apple's SHARP (arXiv 2512.10685); no code or weights from it. Written new.

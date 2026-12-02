@@ -13,3 +13,4 @@ FalloffType = io.Custom("KUBA_FALLOFF")          # dict: a falloff for the piece
 SoundType = io.Custom("KUBA_SOUND")              # dict: a sound and how it is heard (sound.bundle)
 ProjectorType = io.Custom("KUBA_PROJECTOR")      # dict: where a projector stands (scene3d/autocam.py)
 TracksType = io.Custom("KUBA_TRACKS")            # dict: what kubakub tracker found (tracking.Tracks.to_dict())
+SplatType = io.Custom("SPLAT")                   # ComfyUI's own gaussian splat (Get Splat, TripoSplat ...)

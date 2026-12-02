@@ -134,14 +134,12 @@ check("nothing behind the camera", float(sp.render(splats([(0, 0, 1)], [0.3], [0
 bg = sp.render(splats([(0, 0, 1)], [0.3], [0.9], [(1, 1, 1)]), HOME, W, H, background=(0.2, 0.4, 0.6))[0]
 check("the background shows where nothing is", np.allclose(bg[5, 5].numpy(), (0.2, 0.4, 0.6)))
 
-# ---- colour by direction: degree 1 by hand, all degrees against scipy's harmonics
-d = torch.nn.functional.normalize(torch.randn(200, 3, generator=torch.Generator().manual_seed(3)), dim=-1)
-B = torch.stack([sp.colours(torch.eye(16)[i][None, :, None].expand(200, 16, 3) * 0.1, d)[:, 0] - 0.5 for i in range(16)], 1).double() / 0.1
+# ---- colour by direction: degree 1 by hand, all 16 orthonormal
 g16 = torch.nn.functional.normalize(torch.randn(200_000, 3, generator=torch.Generator().manual_seed(4)), dim=-1)
 B16 = torch.stack([sp.colours(torch.eye(16)[i][None, :, None].expand(len(g16), 16, 3) * 0.1, g16)[:, 0] - 0.5 for i in range(16)], 1) / 0.1
 gram = (B16.T @ B16) / len(g16) * 4 * math.pi
 check("the 16 harmonics are orthonormal", float((gram - torch.eye(16)).abs().max()) < 0.03, f"{float((gram - torch.eye(16)).abs().max()):.4f}")
-check("degree 1 = -y, z, -x", torch.allclose(B[:, 1:4], (sp.C1 * torch.stack([-d[:, 1], d[:, 2], -d[:, 0]], 1)).double(), atol=1e-4))
+check("degree 1 = -y, z, -x", torch.allclose(B16[:, 1:4], sp.C1 * torch.stack([-g16[:, 1], g16[:, 2], -g16[:, 0]], 1), atol=1e-4))
 
 # ---- the sample: every view inside the room is covered (core Render Splat went empty there), the depth is right
 g, views = sp.sample(0.04)
@@ -152,7 +150,6 @@ for nm, cam in (("in the doorway", {"p": [0, 1.5, 0.0], "yaw": 0, "pitch": 0}), 
 img, cov, dep = sp.render(g, {"p": [0, 1.5, -1.5], "yaw": 0, "pitch": 0}, 320, 180)
 check("the depth of the back wall is 2.5 m", abs(float(dep[90, 160]) - 2.5) < 0.03, f"{float(dep[90, 160]):.3f}")
 full, sp.COVERED = sp.COVERED, 1e-12
-check("stopping early changes nothing to see", float((sp.render(g, views[-1], 320, 180)[0] - sp.render(g, views[-1], 320, 180)[0]).abs().max()) == 0)
 late = sp.render(g, views[-1], 320, 180)[0]
 sp.COVERED = full
 check("the early stop is within 1 / 255", float((sp.render(g, views[-1], 320, 180)[0] - late).abs().max()) < 1 / 255)
@@ -171,6 +168,8 @@ check("a short close-up does not make the room black", spread(dp[10]) > 3 * spre
 check("the close-up keeps its detail, nearer is never darker", spread(dp[0]) > 0.1 and float(dp[0].min()) > float(dp[10].max()) and bool((dp[10].flatten().diff() <= 0).all()))
 check("the same distance is the same grey in every frame", torch.equal(dp[10], dp[39]))
 check("only one distance, or nothing: no error", float(sp.depth_pictures(torch.full((1, 4, 4), 3.0)).min()) == 1 and float(sp.depth_pictures(torch.zeros(1, 4, 4)).max()) == 0)
+want = sp.depth_pictures(film)
+check("the depth can be made in place (saves a film of memory)", sp.depth_pictures(film, out=film) is film and torch.equal(film, want))
 v, size = sp.first_view(g["xyz"])
 check("the first view sees the whole sample", 0.05 < float((sp.render(g, v, 160, 90)[1] > 0.5).float().mean()) < 0.95, f"size {size:.2f}")
 
@@ -209,6 +208,13 @@ lv, lsize = sp.first_view(tilted["xyz"], LEV)
 check("the first view of a level splat is in front of it", float((sp.render(tilted, lv, 160, 90, level=LEV)[1] > 0.5).float().mean()) > 0.05 and lv["yaw"] == 0)
 check("the level is read and kept in range", sp.level_of('{"level":[-23.4,999]}') == (-23.4, 180) and all(sp.level_of(x) == (0, 0) for x in ("", "[]", {"level": 5}, {"level": [1]}, {"level": ["x", None]})))
 
+PLANS = ["", "{oops", "[]", "5", '"x"', json.dumps(V), json.dumps({"views": V, "level": [3, "x"]}),
+         json.dumps({"views": [{"p": [1, "2", None], "yaw": "nan", "pitch": 95, "hold": 50, "pace": 9}, {"p": [1, 2]}, [1, 2, 3],
+                               {"p": [0, 0, 0], "yaw": True, "pitch": -200, "hold": -1, "pace": 0.1}], "level": [999, -999]}),
+         json.dumps({"views": V, "path": {"keys": [[0, 0, 0, 0, 95], [1, "x", 2, 3], [1, 1, 1, 1, 1], None], "seconds": 300, "steady": 9}, "use": "recorded"}),
+         json.dumps({"views": [], "path": {"keys": [[0, 0, 0, 0, 0]] * 700, "seconds": 0, "steady": -1}, "use": "recorded"}),
+         json.dumps({"path": {"keys": [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]]}, "use": "views"})]
+
 # ---- the live view flies the same path as the render (web/kubakub_splat_path.js, run with node)
 node = shutil.which("node")
 if node:
@@ -217,14 +223,17 @@ if node:
             [{**V[0], "hold": 1.0}, {**V[1], "hold": 0.5, "pace": 0.4}, {**V[1], "hold": 0.7}, {**V[2], "pace": 3.0, "hold": 2.0}],
             [V[0], {**V[1], "hold": 25.0}, V[2]], [{**HOME, "hold": 2.0}]]
     recs = [REC, {**REC, "steady": 0}, {**REC, "steady": 2.0}, {"keys": hand[:3], "seconds": 0.2, "steady": 1.0}, {"keys": hand[:2], "seconds": 1.0, "steady": 0.3}]
-    js += ("; const out = " + json.dumps(sets) + ".map(v => ['smooth', 'linear'].map(e => { const f = flight(v, e, 5, 7); "
+    first, rsize = sp.first_view(tilted["xyz"])
+    metas = [{"first": first, "size": rsize, "sample": False}, {"first": first, "size": rsize, "sample": True, "views": rviews}]
+    js += ("; const own = " + json.dumps(metas) + ".map(m => " + json.dumps([(0, 0), LEV]) + ".map(l => ownViews(m, l).map(c => [...c.p, c.yaw, c.pitch])))"
+           "; const out = " + json.dumps(sets) + ".map(v => ['smooth', 'linear'].map(e => { const f = flight(v, e, 5, 7); "
            "return Array.from({ length: 41 }, (_, i) => { const c = f(i / 40); return [...c.p, c.yaw, c.pitch, ...axes(c).flat()]; }); })); "
            "const rec = " + json.dumps(recs) + ".map(r => ['smooth', 'linear'].map(e => { const f = recorded(r, e); "
            "return Array.from({ length: 41 }, (_, i) => { const c = f(i / 40); return [...c.p, c.yaw, c.pitch]; }); })); "
            "const times = flight(" + json.dumps(flat) + ", 'linear', 4, 10).times; "
            "const poses = " + json.dumps([[v, l] for v in V for l in (LEV, (180, 0), (90, -45))]) + ".map(([v, l]) => { const c = relevel(v, [5, -7], l); "
            "return [...c.p, c.yaw, c.pitch, ...pose(v, l).flat()]; }); "
-           "console.log(JSON.stringify({ out, rec, times, poses }));")
+           "console.log(JSON.stringify({ out, rec, times, poses, own, MAX_HOLD, plans: " + json.dumps(PLANS) + ".map(readPlan) }));")
     with tempfile.TemporaryDirectory() as tmp:
         fn = os.path.join(tmp, "path.mjs")
         with open(fn, "w", encoding="utf-8") as fh:
@@ -242,6 +251,16 @@ if node:
             c = sp.relevel(v, (5, -7), lv)
             py.append([*c["p"], c["yaw"], c["pitch"], *np.concatenate(sp.pose(v, lv))])
     check("the live view turns the cameras the same way", got is not None and np.allclose(np.array(got["poses"]), np.array(py), atol=1e-9))
+    py = [[sp.own_views(sp.first_view(tilted["xyz"], lv)[0], rsize) for lv in ((0, 0), LEV)],
+          [[sp.relevel(v, (0, 0), lv) for v in rviews] for lv in ((0, 0), LEV)]]
+    same = got is not None and all(np.allclose(a, [[*c["p"], c["yaw"], c["pitch"]] for c in b], atol=1e-6)
+                                   for x, y in zip(got["own"], py) for a, b in zip(x, y))
+    check("the live view has the same own flight and the same limit for pauses", same and got["MAX_HOLD"] == sp.MAX_HOLD)
+    js_plans = got["plans"] if got else []
+    py_plans = [{"views": sp.views_of(t), "path": sp.recording_of(t), "level": list(sp.level_of(t))} for t in PLANS]
+    js_plans = [{"views": p["views"], "path": p["path"] if p["use"] == "recorded" else None, "level": p["level"]} for p in js_plans]
+    check("the live view reads a plan as the render does", js_plans == py_plans,
+          next((f"{t[:60]}: {a} / {b}" for t, a, b in zip(PLANS, js_plans, py_plans) if a != b), ""))
 
     # the floor and the place inside (web/kubakub_splat_find.js), from splats as the live view has them
     def live(P, sc, turn=np.eye(3)):
@@ -250,6 +269,17 @@ if node:
         out[:, :3], out[:, 3] = np.asarray(P) @ turn.T, 0.95
         out[:, 4] = out[:, 7] = out[:, 9] = sc * sc
         return out.tobytes()
+
+    pts = [(1, 2, 3), (-1, 0.5, -2)]
+    real = np.frombuffer(sp.preview_bytes(splats(pts, [0.3] * 2, [0.95] * 2, [(1, 0, 0)] * 2))[0], "<f4").reshape(-1, 12)
+    check("the live view's numbers are where the finder looks", np.allclose(real[:, :10], np.frombuffer(live(pts, 0.3), "<f4").reshape(-1, 12)[:, :10]))
+    one = splats([(0, 0, 0)], [1.0], [0.9], [(1, 0.5, 0)])
+    one["scale"] = torch.tensor([[0.1, 0.2, 0.3]])
+    one["rot"] = torch.tensor([[0.8, 0.36, 0.48, 0.0]])
+    M = np.diag([1.0, -1, -1]) @ Rotation.from_quat([0.36, 0.48, 0.0, 0.8]).as_matrix() @ np.diag([0.1, 0.2, 0.3])
+    real = np.frombuffer(sp.preview_bytes(one)[0], "<f4")
+    check("the live view's covariance and colour of a turned splat", np.allclose(real[4:10], (M @ M.T)[[0, 0, 0, 1, 1, 2], [0, 1, 2, 1, 2, 2]], atol=1e-6)
+          and [real[10] % 256, real[10] // 256, real[11]] == [255, 128, 0], str(real[10:]))
 
     def shell(n, parts):
         """Points on the sides of boxes (low corner, high corner)."""

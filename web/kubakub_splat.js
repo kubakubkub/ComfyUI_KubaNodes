@@ -4,12 +4,12 @@
 // with their base colour (the render also uses the colours by direction).
 
 import { app } from "../../scripts/app.js";
-import { LAV, ORANGE, hideWidget, renderWithSavers, stop, tidyRows, viewURL } from "./kubakub_track.js";
+import { LAV, ORANGE, hideWidget, renderWithSavers, stop, viewURL } from "./kubakub_track.js";
 import { inputSource, isOld, nodeWide, oldNote } from "./kubakub_panel.js";
 import { findFloor, findInside } from "./kubakub_splat_find.js";
-import { axes, flight, pose, recorded, relevel, upright } from "./kubakub_splat_path.js";
+import { MAX_HOLD, MAX_KEYS, MAX_VIEWS, axes, flight, ownViews, pose, readPlan, recorded, relevel, upright, whole } from "./kubakub_splat_path.js";
 
-const TEX_W = 2048, FLOATS = 12;                       // 3 texels of 4 floats a splat (nodes_splat.preview_bytes)
+const TEX_W = 2048, FLOATS = 12;                       // 3 texels of 4 floats a splat (splat.preview_bytes)
 
 const VERT = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
@@ -133,21 +133,11 @@ function style() {
   document.head.appendChild(s);
 }
 
-const MAX_VIEWS = 64, MAX_KEYS = 600, MAX_SECONDS = 120;
-const good = k => Array.isArray(k) && k.every(Number.isFinite);
-function readPlan(text) {                               // {views, path: {keys, seconds, steady} or null, use, level}
-  let v = null; try { v = JSON.parse(text || "null"); } catch { v = null; }
-  const raw = Array.isArray(v) ? v : v?.views, r = Array.isArray(v) ? null : v?.path;
-  const views = (Array.isArray(raw) ? raw : []).filter(x => good(x?.p) && x.p.length === 3 && good([x.yaw, x.pitch])).slice(0, MAX_VIEWS);
-  const keys = (Array.isArray(r?.keys) ? r.keys : []).filter(k => good(k) && k.length === 5).slice(0, MAX_KEYS);
-  const path = keys.length > 1 ? { keys, seconds: r.seconds > 0 ? r.seconds : 5, steady: Number.isFinite(r.steady) ? r.steady : 0.3 } : null;
-  const l = Array.isArray(v) ? null : v?.level, level = good(l) && l.length === 2 ? l.map(x => Math.max(-180, Math.min(180, x))) : [0, 0];
-  return { views, path, use: path && v?.use === "recorded" ? "recorded" : "views", level };
-}
+const MAX_SECONDS = 120;
 
 function flightUI(node) {
   style();
-  const el = document.createElement("div"); el.className = "kks3"; tidyRows(el);
+  const el = document.createElement("div"); el.className = "kks3";
   el.innerHTML = `<div class="kks3-stage"><canvas tabindex="0"></canvas><div class="msg">run the node once: then look around in the splat here</div></div>
 <div class="kks3-ctl"><div class="kks3-row"><button data-play>play</button><input type="range" data-scrub min="0" max="1" step="0.001" value="0"><span class="time"></span></div>
 <div class="kks3-row" data-views></div>
@@ -171,23 +161,13 @@ function flightUI(node) {
   const path = () => {                                  // a (0..1) => the camera, as the render flies it
     const m = st.meta, args = [val("views", ""), val("ease", "smooth"), m?.size || 1, +val("seconds", 5)], key = JSON.stringify([...args, m?.views]);
     if (key !== pathKey) { const p = plan(); pathKey = key;
-      pathFn = p.use === "recorded" ? recorded(p.path, args[1]) : flight(p.views.length ? p.views : ownViews(p.level), ...args.slice(1)); }
+      pathFn = p.use === "recorded" ? recorded(p.path, args[1]) : flight(p.views.length ? p.views : m ? ownViews(m, p.level) : [], ...args.slice(1)); }
     return pathFn;
   };
-  function whole(level) {                               // the whole splat from the front (splat.first_view)
-    const { first, size } = st.meta, c = [first.p[0], first.p[1], first.p[2] - 1.3 * size], q = upright(level).map(r => r[0] * c[0] + r[1] * c[1] + r[2] * c[2]);
-    return { p: [q[0], q[1], q[2] + 1.3 * size], yaw: 0, pitch: 0 };
-  }
-  function ownViews(level) {                            // no view saved: the same flight as in nodes_splat.py
-    if (!st.meta) return [];
-    if (st.meta.sample) return st.meta.views.map(v => relevel(v, [0, 0], level));
-    const v = whole(level); return [v, { ...v, p: [v.p[0], v.p[1], v.p[2] - 0.5 * st.meta.size] }];
-  }
   function setLevel(now) {                              // views, recording and camera stay where they are in the splat
     const p = plan(), old = p.level; now = now.map(x => +Math.max(-180, Math.min(180, x)).toFixed(1)); free();
-    const go = c => relevel(c, old, now), short = (c, i) => +c.toFixed(i < 3 ? 5 : 2);
-    const views = p.views.map(v => { const c = go(v); return { ...c, p: c.p.map(x => +x.toFixed(5)), yaw: short(c.yaw, 3), pitch: short(c.pitch, 4) }; });
-    const path = p.path && { ...p.path, keys: p.path.keys.map(k => { const c = go({ p: k.slice(0, 3), yaw: k[3], pitch: k[4] }); return flat(c).map(short); }) };
+    const go = c => relevel(c, old, now), views = p.views.map(v => tidy(go(v)));
+    const path = p.path && { ...p.path, keys: p.path.keys.map(k => flat(tidy(go({ p: k.slice(0, 3), yaw: k[3], pitch: k[4] })))) };
     if (st.cam) st.cam = go(st.cam);
     setPlan({ ...p, views, path, level: now });
   }
@@ -198,7 +178,7 @@ function flightUI(node) {
     w.callback?.(w.value); node.graph?.setDirtyCanvas(true, true); if (rebuild) buildAll(); paint();
   }
   const speed = () => { const k = +node.properties?.kks_speed; return k > 0 ? k : 1; };
-  const here = () => ({ p: st.cam.p.map(c => +c.toFixed(5)), yaw: +st.cam.yaw.toFixed(2), pitch: +st.cam.pitch.toFixed(2) });
+  const tidy = c => ({ ...c, p: c.p.map(x => +x.toFixed(5)), yaw: +c.yaw.toFixed(2), pitch: +c.pitch.toFixed(2) }), here = () => tidy(st.cam);
 
   function fit() {                                      // the picture's shape = the render's
     const w = Math.max(1, +val("width", 1280)), h = Math.max(1, +val("height", 720)), d = Math.min(devicePixelRatio || 1, 2);
@@ -267,7 +247,6 @@ function flightUI(node) {
     st.cam = path()(0); paint();
   }
   // ---- the rows
-  const LOG = v => Math.log2(v);
   function buildAll() {
     const p = plan(), v = p.views, rec = p.use === "recorded", off = !st.cam || !!st.rec, at = !rec && v.length ? path().times : null;
     if (st.sel >= v.length) st.sel = -1;
@@ -277,19 +256,17 @@ function flightUI(node) {
       + `<span style="flex:1"></span><button data-inside title="Look for a place inside: open, with something around it on nearly every side">go inside</button><button data-home title="Show the whole splat">whole splat</button>`;
     const one = v[st.sel];
     timing.innerHTML = !one ? "" : `<label title="How long the camera stays at this view">pause <input type="range" data-hold min="0" max="10" step="0.1" value="${one.hold || 0}"><b>${(one.hold || 0).toFixed(1)} s</b></label>`
-      + (st.sel ? `<label title="How fast the camera comes from the view before to this one, compared to the other stretches">speed to here <input type="range" data-pace min="-2" max="2" step="0.1" value="${LOG(one.pace || 1)}"><b>${(one.pace || 1).toFixed(2)}×</b></label>` : "");
+      + (st.sel ? `<label title="How fast the camera comes from the view before to this one, compared to the other stretches">speed to here <input type="range" data-pace min="-2" max="2" step="0.1" value="${Math.log2(one.pace || 1)}"><b>${(one.pace || 1).toFixed(2)}×</b></label>` : "");
     recRow.innerHTML = `<button data-do="rec" class="${st.rec ? "act" : ""}" aria-pressed="${!!st.rec}" title="Records how you fly; the clock starts when you first move">${st.rec ? "■ stop" : "● record"}</button>`
       + (p.path && !st.rec ? `<button data-do="views" aria-pressed="${!rec}" title="${v.length ? "Fly through your saved views" : "No view saved yet: the node's own flight"}">my views</button><button data-do="recorded" aria-pressed="${rec}" title="Fly as you recorded it">my recording</button>`
         + `<button data-do="forget" title="Forget the recorded flight (back to the views)">forget the recording</button>`
         + (rec ? `<label title="Takes the shake of the hand out of the recording">steady <input type="range" data-steady min="0" max="2" step="0.05" value="${p.path.steady}"><b>${p.path.steady.toFixed(2)} s</b></label>` : "") : "")
-      + `<label title="How fast the wheel, the keys and Shift-drag move you (also while you record)">fly speed <input type="range" data-speed min="-4" max="2" step="0.25" value="${LOG(speed())}"><b>${speed().toFixed(2)}×</b></label>`;
+      + `<label title="How fast the wheel, the keys and Shift-drag move you (also while you record)">fly speed <input type="range" data-speed min="-4" max="2" step="0.25" value="${Math.log2(speed())}"><b>${speed().toFixed(2)}×</b></label>`;
     levelRow.innerHTML = `<button data-floor title="Looks for the floor and sets it level. Upside down or on its side: set the tilt roughly first">level the floor</button>`
       + ["forwards", "sideways"].map((t, i) => `<label class="num" title="Degrees the splat is turned ${t}; its colours stay as they are">tilt ${t} <input type="number" data-tilt="${i}" min="-180" max="180" step="0.5" value="${p.level[i]}"></label>`).join("")
       + (p.level.some(x => x) ? `<button data-flat title="As the splat came in">reset</button>` : "");
-    for (const b of levelRow.querySelectorAll("button, input")) b.disabled = off;
-    for (const b of [...list.querySelectorAll("button"), play, scrub, $("[data-render]"), ...recRow.querySelectorAll("button:not([data-do=rec])")]) b.disabled = off;
+    for (const b of ctl.querySelectorAll("button:not([data-do=rec]), input:not([data-speed]):not([data-steady])")) b.disabled = off;
     recRow.querySelector("[data-do=rec]").disabled = !st.cam;
-    for (const i of timing.querySelectorAll("input")) i.disabled = off;
     say();
   }
   function say() {
@@ -297,7 +274,7 @@ function flightUI(node) {
     hint.textContent = !st.cam ? "" : st.rec ? "recording: the clock starts when you move. drag, the wheel and w a s d q e steer the camera · ■ stop ends it"
       : `${st.meta.total.toLocaleString("en")} splats · ` + (p.use === "recorded" ? "your recorded flight" + (v.length ? " ('my views' flies through the saved views)" : "")
         : !v.length ? "no view saved: this is the node's own flight. fly to your first view and press 'add view', or record"
-        : v.length === 1 ? "one view: add a second one to fly" : wait > 0.9 * +val("seconds", 5) ? `the pauses (${wait.toFixed(1)} s) are too long for ${+val("seconds", 5)} s and get shorter: raise seconds` : `${v.length} views`)
+        : v.length === 1 ? "one view: add a second one to fly" : wait > MAX_HOLD * +val("seconds", 5) ? `the pauses (${wait.toFixed(1)} s) are too long for ${+val("seconds", 5)} s and get shorter: raise seconds` : `${v.length} views`)
         + " · drag = look · shift-drag = move · wheel or w a s d q e = fly";
   }
   list.addEventListener("click", e => {
@@ -310,7 +287,7 @@ function flightUI(node) {
       buildAll(); paint();
     } else if ("set" in b.dataset) { const { hold, pace } = v[st.sel]; v[st.sel] = { ...here(), ...(hold ? { hold } : {}), ...(pace ? { pace } : {}) }; change(); }
     else if ("del" in b.dataset) { v.splice(st.sel, 1); st.sel = -1; change(); }
-    else if ("home" in b.dataset) { st.cam = whole(p.level); paint(); }
+    else if ("home" in b.dataset) { st.cam = whole(st.meta, p.level); paint(); }
     else if ("inside" in b.dataset) {
       const c = view && findInside(view.data, upright(p.level));
       if (c) { st.cam = c; say(); paint(); } else hint.textContent = "no inside found: nothing open with something around it on nearly every side. fly in yourself";
@@ -362,7 +339,10 @@ function flightUI(node) {
   });
   for (const t of ["pointerup", "pointercancel"]) cv.addEventListener(t, e => { if (drag) e.stopPropagation(); drag = null; });
   cv.addEventListener("wheel", e => { if (!st.cam) return; e.preventDefault(); e.stopPropagation(); move(0, 0, -Math.sign(e.deltaY), st.meta.size * 0.02); paint(); }, { passive: false });
-  cv.addEventListener("keydown", e => { if (!/^Key[WASDQE]$/.test(e.code) || e.ctrlKey || e.metaKey || e.altKey || !st.cam) return; e.preventDefault(); e.stopPropagation(); free(); if (!st.keys.size) st.last = performance.now() - 16; st.keys.add(e.code); paint(); });
+  cv.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;                                  // ComfyUI's shortcuts still work
+    if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation();                   // Delete here does not delete the node
+    if (!/^Key[WASDQE]$/.test(e.code) || !st.cam) return; e.preventDefault(); e.stopPropagation(); free(); if (!st.keys.size) st.last = performance.now() - 16; st.keys.add(e.code); paint(); });
   cv.addEventListener("keyup", e => { if (st.keys.delete(e.code)) e.stopPropagation(); });
   cv.addEventListener("blur", () => st.keys.clear());
 

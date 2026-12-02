@@ -21,6 +21,7 @@ EASES = ("smooth", "linear")
 MAX_VIEWS = 64
 MAX_KEYS = 600                                      # keys of a recorded flight
 MAX_HOLD = 0.9                                      # the holds take at most this part of the flight
+PREVIEW_SPLATS = 400_000                            # the live view draws at most this many (the ones that show most)
 FRAGMENTS = 6_000_000                               # pixel samples blended at a time (bounds the memory)
 CUT = 3.0                                           # a splat is drawn this many sigmas wide
 LOWPASS = 0.3                                       # pixels squared, added to every splat (as in 3DGS)
@@ -76,22 +77,6 @@ def recording_of(raw):
     return {"keys": keys, "seconds": _num(rec.get("seconds"), 5.0, 0.1, 120), "steady": _num(rec.get("steady"), 0.3, 0, 2)}
 
 
-def _slopes(h, d):
-    """PCHIP slopes (Fritsch-Butland): the curve never leaves the range of the two views around it."""
-    n = len(d) + 1
-    if n == 2:
-        return np.array([d[0], d[0]])
-    m = np.zeros(n)
-    for i in range(1, n - 1):
-        if d[i - 1] * d[i] > 0:
-            a, b = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]
-            m[i] = (a + b) / (a / d[i - 1] + b / d[i])
-    for i, (h0, h1, d0, d1) in ((0, (h[0], h[1], d[0], d[1])), (n - 1, (h[-1], h[-2], d[-1], d[-2]))):
-        s = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
-        m[i] = 0.0 if s * d0 <= 0 else 3 * d0 if d0 * d1 < 0 and abs(s) > 3 * abs(d0) else s
-    return m
-
-
 def _unwrap(K):
     """The yaw of every row the short way round from the one before."""
     for i in range(1, len(K)):
@@ -99,19 +84,14 @@ def _unwrap(K):
     return K
 
 
-def _along(u, K, m, x):
-    """The curve through the rows of K at the times u, with the slopes m, at the time x."""
-    i = int(np.clip(np.searchsorted(u, x, side="right") - 1, 0, len(u) - 2))
-    h = u[i + 1] - u[i]
-    s = (x - u[i]) / h
-    return ((2 * s ** 3 - 3 * s ** 2 + 1) * K[i] + (s ** 3 - 2 * s ** 2 + s) * h * m[i]
-            + (3 * s ** 2 - 2 * s ** 3) * K[i + 1] + (s ** 3 - s ** 2) * h * m[i + 1])
-
-
-def _curve(u, K):
-    h = np.diff(u)
-    d = np.diff(K, axis=0) / h[:, None]
-    return np.stack([_slopes(h, d[:, c]) for c in range(K.shape[1])], 1)
+def _fly(u, K, x, soft=False):
+    """The cameras at the times x on the PCHIP curve through the rows of K at the times u: it never leaves the range of
+    the two rows around it. soft = it starts and stops softly."""
+    from scipy.interpolate import CubicHermiteSpline, PchipInterpolator
+    m = PchipInterpolator(u, K).derivative()(u)
+    if soft:
+        m[0] = m[-1] = 0.0
+    return [_cam(k) for k in CubicHermiteSpline(u, K, m)(x)]
 
 
 def path(views, n, ease="smooth", size=1.0, seconds=5.0):
@@ -142,11 +122,7 @@ def path(views, n, ease="smooth", size=1.0, seconds=5.0):
     share = min(wait / max(float(seconds), 1e-6), MAX_HOLD)
     u = np.concatenate([[0.0], np.cumsum([w / wait * share if hold else w / way * (1 - share) for hold, w in parts])])
     u /= u[-1]
-    K = np.array(rows)
-    m = _curve(u, K)
-    if ease == "smooth":
-        m[0] = m[-1] = 0.0
-    return [_cam(_along(u, K, m, f / (n - 1))) for f in range(n)]
+    return _fly(u, np.array(rows), np.arange(n) / (n - 1), ease == "smooth")
 
 
 def steadied(keys, seconds, steady):
@@ -175,9 +151,8 @@ def replay(rec, n, ease="smooth"):
     K = steadied(rec["keys"], rec["seconds"], rec["steady"])
     if n <= 1:
         return [_cam(K[0])]
-    u = np.linspace(0, 1, len(K))
-    m = _curve(u, K)
-    return [_cam(_along(u, K, m, ramp(f / (n - 1)) if ease == "smooth" else f / (n - 1))) for f in range(n)]
+    x = np.arange(n) / (n - 1)
+    return _fly(np.linspace(0, 1, len(K)), K, [ramp(a) for a in x] if ease == "smooth" else x)
 
 
 def _cam(k):
@@ -227,25 +202,64 @@ def pose(cam, level=(0.0, 0.0)):
     return (np.asarray(cam["p"], np.float64) @ T, *(a @ T for a in axes(cam)))
 
 
-def camera_info(cam, fov, level=(0.0, 0.0)):
+def camera_info(cam, fov, level=(0.0, 0.0), aspect=None):
     """The camera as ComfyUI's camera_info (Render Splat, Preview Splat ...), for the splat as it came in; fov over the
-    shorter side."""
+    shorter side, as Render Splat reads it; aspect = width / height."""
     eye, right, up, fwd = pose(cam, level)
     from scipy.spatial.transform import Rotation
     q = Rotation.from_matrix(np.stack([right, up, -fwd], 1)).as_quat()
     xyz = (lambda v: {k: float(c) for k, c in zip("xyz", v)})
     return {"position": xyz(eye), "target": xyz(eye + fwd),
-            "quaternion": {**xyz(q[:3]), "w": float(q[3])}, "fov": float(fov), "zoom": 1.0, "cameraType": "perspective"}
+            "quaternion": {**xyz(q[:3]), "w": float(q[3])}, "fov": float(fov), "zoom": 1.0, "cameraType": "perspective",
+            **({"aspect": float(aspect)} if aspect else {})}
 
 
-def first_view(xyz, level=(0.0, 0.0)):
-    """(a view of the whole splat from the front, the scene's size); single far splats do not count."""
+def first_view(xyz, level=(0.0, 0.0), most=None):
+    """(a view of the whole splat from the front, the scene's size); single far splats do not count. most = the size is
+    never larger than this (the place around the camera of a picture, without what is far away)."""
     if len(xyz) == 0:
         raise ValueError("splat flight: the splat is empty.")
     x = xyz[:: max(1, len(xyz) // 200_000)].float().cpu().numpy()
     lo, hi = np.quantile(x, 0.02, 0), np.quantile(x, 0.98, 0)
-    size = max(float(np.linalg.norm(hi - lo)), 1e-4)
+    size = max(min(float(np.linalg.norm(hi - lo)), most or math.inf), 1e-4)
     return {"p": [float(c) for c in upright(level) @ flip((lo + hi) / 2) + np.array([0, 0, 1.3 * size])], "yaw": 0.0, "pitch": 0.0}, size
+
+
+def ahead(first, way):
+    """A view and the same one `way` further ahead (for views that look along -Z)."""
+    p = first["p"]
+    return [first, {**first, "p": [p[0], p[1], p[2] - way]}]
+
+
+def own_views(first, size):
+    """The flight when no view is saved: slowly towards the splat, as long as the way is."""
+    return ahead(first, 0.5 * size)
+
+
+# ------------------------------------------------------------------------------------------ the splats
+
+def packed(xyz, scale, rot, opacity, rgb):
+    """Arrays -> the renderer's dict: one opacity for all, rgb (0..1) as the base colour."""
+    t = (lambda a: torch.from_numpy(np.ascontiguousarray(a)).float())
+    return {"xyz": t(xyz), "scale": t(scale), "rot": t(rot), "opacity": torch.full((len(xyz),), opacity),
+            "sh": t(((rgb - 0.5) / C0)[:, None, :])}
+
+
+def preview_bytes(g, limit=PREVIEW_SPLATS):
+    """The splats for the live view: per splat 12 float32 in the world (Y up) = x y z opacity, covariance xx xy xz yy,
+    yz zz and the base colour as 2 values (r + 256 g, b)."""
+    s = g["scale"].sort(-1).values
+    idx = torch.arange(len(s))
+    if len(s) > limit:
+        idx = torch.topk(g["opacity"] * s[:, 1] * s[:, 2], limit).indices.sort().values
+    turn = torch.tensor([1.0, -1.0, -1.0])
+    M = turn[None, :, None] * rotations(g["rot"][idx]) * g["scale"][idx][:, None, :]
+    S = M @ M.transpose(1, 2)
+    rgb = ((g["sh"][idx, 0] * C0 + 0.5).clamp(0, 1) * 255).round()
+    out = torch.cat([g["xyz"][idx] * turn, g["opacity"][idx][:, None],
+                     torch.stack([S[:, 0, 0], S[:, 0, 1], S[:, 0, 2], S[:, 1, 1], S[:, 1, 2], S[:, 2, 2]], 1),
+                     torch.stack([rgb[:, 0] + 256 * rgb[:, 1], rgb[:, 2]], 1)], 1)
+    return np.ascontiguousarray(out.numpy().astype("<f4")).tobytes(), len(idx)
 
 
 # ------------------------------------------------------------------------------------------ the renderer
@@ -277,6 +291,40 @@ def colours(sh, d):
     return ((B[:, :, None] * sh[:, :B.shape[1]]).sum(1) + 0.5).clamp_min(0)
 
 
+def _project(g, R, eye, W, H, f, near, scale):
+    """The splats that show, nearest first: their numbers, distance, middle, opacity, the inverse of their covariance
+    (xx xy yy) and their box (x0 y0 w h); None when all are behind the camera. Its own function, so that everything
+    else it needs is gone from the memory before the blending starts."""
+    c = (g["xyz"] - eye) @ R.T
+    ids = (c[:, 2] > near).nonzero().flatten()
+    if not len(ids):
+        return None
+    c = c[ids]
+    x, y, z = c.unbind(-1)
+    M = R[None] @ rotations(g["rot"][ids]) * (g["scale"][ids] * scale)[:, None, :]
+    S = M @ M.transpose(1, 2)
+    # the projection is linearised; far outside the picture that blows a splat up, so it is held at its edge
+    lx, ly = 1.3 * W / 2 / f, 1.3 * H / 2 / f
+    tx, ty = (x / z).clamp(-lx, lx), (y / z).clamp(-ly, ly)
+    J = torch.zeros((len(ids), 2, 3), device=c.device)
+    J[:, 0, 0] = J[:, 1, 1] = f / z
+    J[:, 0, 2], J[:, 1, 2] = -f * tx / z, -f * ty / z
+    C = J @ S @ J.transpose(1, 2)
+    a, b, d = C[:, 0, 0] + LOWPASS, C[:, 0, 1], C[:, 1, 1] + LOWPASS
+    px, py = W / 2 + f * x / z, H / 2 + f * y / z
+    rx, ry = CUT * a.sqrt(), CUT * d.sqrt()
+    det = a * d - b * b
+    x0, x1 = (px - rx).floor().clamp(0, W), (px + rx).ceil().clamp(0, W)
+    y0, y1 = (py - ry).floor().clamp(0, H), (py + ry).ceil().clamp(0, H)
+    op = g["opacity"][ids].reshape(-1) * ((z - near) / near).clamp(0, 1)
+    ok = ((x1 > x0) & (y1 > y0) & (op > 1 / 512) & (det > 0) & torch.isfinite(det)).nonzero().flatten()
+    ok = ok[torch.argsort(z[ok], stable=True)]              # nearest first
+    ids, z, px, py, op = ids[ok], z[ok], px[ok], py[ok], op[ok]
+    ia, ib, id_ = d[ok] / det[ok], -b[ok] / det[ok], a[ok] / det[ok]
+    x0, y0, w, h = x0[ok].long(), y0[ok].long(), (x1 - x0)[ok].long(), (y1 - y0)[ok].long()
+    return ids, z, px, py, op, ia, ib, id_, x0, y0, w, h
+
+
 def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=1.0, stop=None,
            level=(0.0, 0.0)):
     """One picture: (colour (H, W, 3), coverage (H, W), distance along the view (H, W), 0 = nothing there).
@@ -290,35 +338,11 @@ def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=
     img = torch.zeros((H * W, 3), device=dev)
     dep = torch.zeros(H * W, device=dev)
     logt = torch.zeros(H * W, device=dev)                       # log of the light that still gets through
-    c = (g["xyz"] - eye) @ R.T
-    ids = (c[:, 2] > near).nonzero().flatten()
-    if len(ids):
-        c = c[ids]
-        x, y, z = c.unbind(-1)
-        M = R[None] @ rotations(g["rot"][ids]) * (g["scale"][ids] * scale)[:, None, :]
-        S = M @ M.transpose(1, 2)
-        # the projection is linearised; far outside the picture that blows a splat up, so it is held at its edge
-        lx, ly = 1.3 * W / 2 / f, 1.3 * H / 2 / f
-        tx, ty = (x / z).clamp(-lx, lx), (y / z).clamp(-ly, ly)
-        J = torch.zeros((len(ids), 2, 3), device=dev)
-        J[:, 0, 0] = J[:, 1, 1] = f / z
-        J[:, 0, 2], J[:, 1, 2] = -f * tx / z, -f * ty / z
-        C = J @ S @ J.transpose(1, 2)
-        a, b, d = C[:, 0, 0] + LOWPASS, C[:, 0, 1], C[:, 1, 1] + LOWPASS
-        px, py = W / 2 + f * x / z, H / 2 + f * y / z
-        rx, ry = CUT * a.sqrt(), CUT * d.sqrt()
-        det = a * d - b * b
-        x0, x1 = (px - rx).floor().clamp(0, W), (px + rx).ceil().clamp(0, W)
-        y0, y1 = (py - ry).floor().clamp(0, H), (py + ry).ceil().clamp(0, H)
-        op = g["opacity"][ids].reshape(-1) * ((z - near) / near).clamp(0, 1)
-        ok = ((x1 > x0) & (y1 > y0) & (op > 1 / 512) & (det > 0) & torch.isfinite(det)).nonzero().flatten()
-        ok = ok[torch.argsort(z[ok], stable=True)]              # nearest first
-        ids, z, px, py, op = ids[ok], z[ok], px[ok], py[ok], op[ok]
-        ia, ib, id_ = d[ok] / det[ok], -b[ok] / det[ok], a[ok] / det[ok]
-        x0, y0, w, h = x0[ok].long(), y0[ok].long(), (x1 - x0)[ok].long(), (y1 - y0)[ok].long()
+    shown = _project(g, R, eye, W, H, f, near, scale)
+    if shown:
+        ids, z, px, py, op, ia, ib, id_, x0, y0, w, h = shown
         count = w * h
         ends = torch.cumsum(count, 0)
-        rgb = colours(g["sh"][ids], torch.nn.functional.normalize(g["xyz"][ids] - eye, dim=-1))
         lo, n, done = 0, len(ids), 0
         while lo < n:
             if stop:
@@ -342,7 +366,9 @@ def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=
                 new[1:] = pix[1:] != pix[:-1]
                 before = (before - before[new][torch.cumsum(new, 0) - 1]).float()
                 weight = al * torch.exp(logt[pix] + before)
-                img.index_add_(0, pix, weight[:, None] * rgb[k])
+                part = ids[lo:hi]
+                rgb = colours(g["sh"][part], torch.nn.functional.normalize(g["xyz"][part] - eye, dim=-1))
+                img.index_add_(0, pix, weight[:, None] * rgb[k - lo])
                 dep.index_add_(0, pix, weight * z[k])
                 logt.index_add_(0, pix, lg.float())
             done = int(ends[hi - 1])
@@ -356,20 +382,28 @@ def render(g, cam, W, H, fov=60.0, near=0.01, background=(0.0, 0.0, 0.0), scale=
     return img.clamp(0, 1).reshape(H, W, 3), cov.reshape(H, W), depth.reshape(H, W)
 
 
-def depth_pictures(depth):
+def depth_pictures(depth, out=None):
     """Distances of all frames (N, H, W; 0 = nothing) -> near = white, far = black. One range for the whole flight,
     so the depth does not pump from frame to frame: m / (m + distance), m = the middle distance, 2 % cut off at both
-    ends. Far away that goes like 1 / distance; near by it flattens, so a short close-up does not make the rest black."""
-    hit = depth > 0
-    v = depth[hit]
-    if not len(v):
-        return torch.zeros_like(depth)
-    v = v[:: max(1, len(v) // 1_000_000)].cpu().numpy()
+    ends. Far away that goes like 1 / distance; near by it flattens, so a short close-up does not make the rest black.
+    out = where to write them (may be depth itself: it saves a whole film of memory)."""
+    out = torch.empty_like(depth) if out is None else out
+    total = sum(int((f > 0).sum()) for f in depth)
+    if not total:
+        return out.zero_()
+    step, seen, v = max(1, total // 1_000_000), 0, []           # every step-th distance of the film, frame by frame
+    for f in depth:
+        hit = f[f > 0]
+        v.append(hit[(-seen) % step::step].clone())             # a copy: a view would keep all of `hit`
+        seen += len(hit)
+    v = torch.cat(v).cpu().numpy()
     m = float(np.median(v))
-    lo, hi = np.quantile(m / (m + v), [0.02, 0.98])
-    if hi - lo < 1e-6:
-        return hit.float()
-    return torch.where(hit, ((m / (m + depth) - float(lo)) / float(hi - lo)).clamp(0, 1), torch.zeros_like(depth))
+    lo, hi = (float(q) for q in np.quantile(m / (m + v), [0.02, 0.98]))
+    for f, o in zip(depth, out):
+        hit = f > 0
+        o.copy_(hit.float() if hi - lo < 1e-6
+                else torch.where(hit, ((m / (m + f) - lo) / (hi - lo)).clamp(0, 1), torch.zeros_like(f)))
+    return out
 
 
 # ------------------------------------------------------------------------------------------ the sample
@@ -398,11 +432,8 @@ def sample(step=0.02):
     wall((2, 0, -4), Z, Y, 4, 3, (0.4, 0.8, 0.5), 0)
     wall((-2, 0, -4), X, Z, 4, 4, (0.5, 0.45, 0.4), 1)
     wall((-2, 3, -4), X, Z, 4, 4, (0.85, 0.85, 0.8), 1)
-    xyz, rgb = flip(np.concatenate(P)), np.concatenate(C)
-    n = len(xyz)
-    t = (lambda a: torch.from_numpy(np.ascontiguousarray(a)).float())
-    g = {"xyz": t(xyz), "scale": t(np.concatenate(N)), "rot": t(np.tile([1.0, 0, 0, 0], (n, 1))),
-         "opacity": torch.full((n,), 0.98), "sh": t(((rgb - 0.5) / C0)[:, None, :])}
+    xyz = flip(np.concatenate(P))
+    g = packed(xyz, np.concatenate(N), np.tile([1.0, 0, 0, 0], (len(xyz), 1)), 0.98, np.concatenate(C))
     views = [{"p": [0.0, 1.5, 4.0], "yaw": 0.0, "pitch": 0.0}, {"p": [0.0, 1.4, 0.4], "yaw": 0.0, "pitch": 0.0},
              {"p": [0.0, 1.5, -1.5], "yaw": 25.0, "pitch": 0.0}, {"p": [-0.5, 1.6, -2.4], "yaw": 80.0, "pitch": 4.0}]
     return g, views

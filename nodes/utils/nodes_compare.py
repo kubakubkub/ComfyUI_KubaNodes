@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 
@@ -95,8 +96,14 @@ def temp_file(folder, name, write) -> dict:
     out = os.path.join(folder_paths.get_temp_directory(), folder)
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, name)
-    if not os.path.isfile(path):
-        write(path)
+    if not os.path.isfile(path):                        # written under another name first: never half a file
+        part = os.path.join(out, f"part{os.getpid()}_{threading.get_ident()}_{name}")
+        try:
+            write(part)
+            os.replace(part, path)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
     return {"filename": name, "subfolder": folder, "type": "temp"}
 
 

@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import time
 
-import numpy as np
 import torch
 
 import comfy.model_management as mm
@@ -19,14 +17,14 @@ import comfy.utils
 from comfy_api.latest import io
 
 from ...kubakub import splat as sp
+from ...kubakub.io_types import SplatType
+from ...kubakub.sketch import hex_rgb
 from ..shader.nodes_shader import _ram_check
 from ..utils.nodes_compare import free_vram, temp_file
 
 log = logging.getLogger("KUBA.regions")
 
 CATEGORY = "kubakub/3d/scene"
-SplatType = io.Custom("SPLAT")                     # ComfyUI's own splat (Get Splat, TripoSplat ...)
-PREVIEW_SPLATS = 400_000                           # the live view draws at most this many (the ones that show most)
 NEAR = 0.003                                       # splats nearer than this part of the scene's size are gone
 
 
@@ -46,36 +44,13 @@ def splats_of(splat):
     return g, notes
 
 
-def preview_bytes(g, limit=PREVIEW_SPLATS):
-    """The splats for the live view: per splat 12 float32 in the world (Y up) = x y z opacity, covariance xx xy xz yy,
-    yz zz and the base colour as 2 values (r + 256 g, b)."""
-    s = g["scale"].sort(-1).values
-    idx = torch.arange(len(s))
-    if len(s) > limit:
-        idx = torch.topk(g["opacity"] * s[:, 1] * s[:, 2], limit).indices.sort().values
-    turn = torch.tensor([1.0, -1.0, -1.0])
-    M = turn[None, :, None] * sp.rotations(g["rot"][idx]) * g["scale"][idx][:, None, :]
-    S = M @ M.transpose(1, 2)
-    rgb = ((g["sh"][idx, 0] * sp.C0 + 0.5).clamp(0, 1) * 255).round()
-    out = torch.cat([g["xyz"][idx] * turn, g["opacity"][idx][:, None],
-                     torch.stack([S[:, 0, 0], S[:, 0, 1], S[:, 0, 2], S[:, 1, 1], S[:, 1, 2], S[:, 2, 2]], 1),
-                     torch.stack([rgb[:, 0] + 256 * rgb[:, 1], rgb[:, 2]], 1)], 1)
-    return np.ascontiguousarray(out.numpy().astype("<f4")).tobytes(), len(idx)
-
-
 def preview_file(g):
-    data, n = preview_bytes(g)
+    data, n = sp.preview_bytes(g)
 
     def write(path):
         with open(path, "wb") as f:
             f.write(data)
     return {**temp_file("kubakub_splat", hashlib.sha1(data).hexdigest()[:20] + ".bin", write), "n": n}
-
-
-def own_views(first, size):
-    """The flight when no view is saved: slowly towards the splat, as long as the way is."""
-    p = first["p"]
-    return [first, {**first, "p": [p[0], p[1], p[2] - 0.5 * size]}]
 
 
 class KUBA_SplatFlight(io.ComfyNode):
@@ -109,7 +84,9 @@ class KUBA_SplatFlight(io.ComfyNode):
                 io.Combo.Input("ease", options=list(sp.EASES), default="smooth",
                                tooltip="smooth = starts and stops softly. linear = it is moving from the first to the last "
                                        "frame."),
-                io.Float.Input("fps", default=24.0, min=1.0, max=120.0, step=1.0, advanced=True),
+                io.Float.Input("fps", default=25.0, min=1.0, max=120.0, step=1.0, advanced=True,
+                               tooltip="Frames per second, 25 as in the other kubakub video nodes. Connect the fps output to "
+                                       "kubakub motion guide or kubakub export video."),
                 io.Float.Input("splat_size", default=1.0, min=0.1, max=3.0, step=0.05, advanced=True,
                                tooltip="Makes every splat larger (closes small holes) or smaller. 1 = as it is."),
                 io.Color.Input("background", default="#000000", advanced=True,
@@ -119,14 +96,14 @@ class KUBA_SplatFlight(io.ComfyNode):
                 io.Image.Output("images"),
                 io.Image.Output("depth", tooltip="Near = white, far or nothing = black; one range for the whole flight."),
                 io.Mask.Output("alpha", tooltip="White where the splat is, black where nothing is: holes to fill."),
-                io.Float.Output("fps", tooltip="For Create Video."),
+                io.Float.Output("fps", tooltip="For Create Video, kubakub motion guide and kubakub export video."),
                 io.Load3DCamera.Output("cameras", tooltip="One camera per frame, for ComfyUI's camera nodes."),
                 io.String.Output("report"),
             ],
         )
 
     @classmethod
-    def execute(cls, splat=None, views="", seconds=5.0, width=1280, height=720, fov=60.0, ease="smooth", fps=24.0,
+    def execute(cls, splat=None, views="", seconds=5.0, width=1280, height=720, fov=60.0, ease="smooth", fps=25.0,
                 splat_size=1.0, background="#000000") -> io.NodeOutput:
         t0 = time.perf_counter()
         own = None
@@ -136,10 +113,18 @@ class KUBA_SplatFlight(io.ComfyNode):
         else:
             g, notes = splats_of(splat)
         level = sp.level_of(views)
-        first, size = sp.first_view(g["xyz"])            # as it came in; the live view turns these as below
-        meta = {"total": len(g["xyz"]), "size": size, "near": NEAR * size, "first": first,
-                "views": own or own_views(first, size), "sample": own is not None}
-        own = [sp.relevel(v, (0, 0), level) for v in own] if own else own_views(sp.first_view(g["xyz"], level)[0], size)
+        solid = getattr(splat, "kubakub_solid", None)   # from kubakub image to splat: not the sky
+        xyz = g["xyz"][solid] if solid is not None and len(solid) == len(g["xyz"]) and bool(solid.any()) else g["xyz"]
+        most = getattr(splat, "kubakub_scale", None)
+        first, size = sp.first_view(xyz, most=most)      # as it came in; the live view turns these as below
+        home = sp.views_of(getattr(splat, "kubakub_views", None))      # from kubakub image to splat
+        if home:
+            own = home                                   # `first` stays: it is what 'whole splat' shows
+            notes.append("a splat from a picture: the node's own flight starts where it was taken")
+        near = NEAR * size
+        meta = {"total": len(g["xyz"]), "size": size, "near": near, "first": first,
+                "views": own or sp.own_views(first, size), "sample": own is not None}   # sample = the live view flies these views
+        own = [sp.relevel(v, (0, 0), level) for v in own] if own else sp.own_views(sp.first_view(xyz, level, most)[0], size)
         if any(level):
             notes.append(f"level: turned by {level[0]:g} and {level[1]:g} degrees")
         saved, rec = sp.views_of(views), sp.recording_of(views)
@@ -158,11 +143,10 @@ class KUBA_SplatFlight(io.ComfyNode):
                 notes.append(f"the holds ({wait:g} s) are too long for {float(seconds):g} s: they were made shorter (raise 'seconds')")
         W, H = int(width), int(height)
         _ram_check("kubakub splat flight", n, W, H, 32)      # images + depth + alpha + the distances, float32
-        near = NEAR * size
         dev = mm.get_torch_device()
         need = sum(v.numel() * 4 for v in g.values()) + len(g["xyz"]) * 400 + sp.FRAGMENTS * 160 + W * H * 40
         mm.free_memory(need, dev)
-        bg = tuple(int(background.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        bg = hex_rgb(background)
         out = torch.empty((n, H, W, 3))
         alpha = torch.empty((n, H, W))
         dist = torch.empty((n, H, W))
@@ -188,12 +172,12 @@ class KUBA_SplatFlight(io.ComfyNode):
         if file["n"] < len(g["xyz"]):
             notes.append(f"the live view shows {file['n']:,} of them, the render all")
         meta["splats"] = file
-        depth = sp.depth_pictures(dist)[..., None].repeat(1, 1, 1, 3)
+        depth = sp.depth_pictures(dist, out=dist)[..., None].repeat(1, 1, 1, 3)
         took = time.perf_counter() - t0
         report = "\n".join([f"{len(g['xyz']):,} splats, {'a recording' if rec else f'{len(saved or own)} view(s)'}, {n} frames {W}x{H} at {fps:g} fps in "
                             f"{took:.1f} s ({took / n:.2f} s a frame)", *notes])
         log.info("[KUBA splat flight] %s", report.replace("\n", " | "))
-        return io.NodeOutput(out, depth, alpha, float(fps), [sp.camera_info(c, fov, level) for c in cams], report,
+        return io.NodeOutput(out, depth, alpha, float(fps), [sp.camera_info(c, fov, level, W / H) for c in cams], report,
                              ui={"kubakub_splat": [meta]})
 
 

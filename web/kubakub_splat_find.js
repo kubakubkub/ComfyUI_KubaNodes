@@ -1,5 +1,5 @@
 // kubakub splat flight: finds the floor of a splat and a place inside it, from the splats of the live view (12 floats
-// each, see nodes_splat.preview_bytes). T = upright(level), the rows of the matrix from the file's world to the level
+// each, see splat.preview_bytes). T = upright(level), the rows of the matrix from the file's world to the level
 // one. No imports, so tests/test_splat.py can run this file on its own. The same splat always gives the same answer.
 
 const STEP = 12, BUDGET = 2500000;                    // BUDGET = points at most in one go (bounds the memory)
@@ -29,9 +29,9 @@ function points(data, T, most, cell = 0) {
   return out;
 }
 
-function box(P, q) {
+function box(P) {                                     // without the outer 2 % on every side
   const lo = [], hi = [];
-  for (let c = 0; c < 3; c++) { const v = []; for (let i = c; i < P.length; i += 3) v.push(P[i]); v.sort((a, b) => a - b); lo.push(quantile(v, q)); hi.push(quantile(v, 1 - q)); }
+  for (let c = 0; c < 3; c++) { const v = []; for (let i = c; i < P.length; i += 3) v.push(P[i]); v.sort((a, b) => a - b); lo.push(quantile(v, 0.02)); hi.push(quantile(v, 0.98)); }
   return [lo, hi];
 }
 
@@ -39,10 +39,10 @@ function box(P, q) {
 // within 50 degrees of flat as it stands now, with nearly nothing under it.
 export function findFloor(data, T) {
   const P = points(data, T, 20000), n = P.length / 3; if (n < 200) return null;
-  const [lo, hi] = box(P, 0.02), size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), thick = 0.0025 * size, rnd = dice(3);
-  const pick = () => Math.floor(rnd() * n) * 3, count = (u, h, t) => {
+  const [lo, hi] = box(P), size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), thick = 0.0025 * size, rnd = dice(3);
+  const pick = () => Math.floor(rnd() * n) * 3, count = (u, h) => {
     let on = 0, under = 0;
-    for (let i = 0; i < P.length; i += 3) { const d = P[i] * u[0] + P[i + 1] * u[1] + P[i + 2] * u[2] - h; if (d < -4 * t) under++; else if (Math.abs(d) < t) on++; }
+    for (let i = 0; i < P.length; i += 3) { const d = P[i] * u[0] + P[i + 1] * u[1] + P[i + 2] * u[2] - h; if (d < -4 * thick) under++; else if (Math.abs(d) < thick) on++; }
     return [on, under];
   };
   let best = 0, up = null, at = 0;
@@ -52,14 +52,14 @@ export function findFloor(data, T) {
     let u = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
     const l = Math.hypot(...u) * (u[1] < 0 ? -1 : 1); if (Math.abs(l) < 1e-9 * size * size) continue;
     u = u.map(v => v / l); if (u[1] < Math.cos(50 * Math.PI / 180)) continue;
-    const h = P[a] * u[0] + P[a + 1] * u[1] + P[a + 2] * u[2], [on, under] = count(u, h, thick);
+    const h = P[a] * u[0] + P[a + 1] * u[1] + P[a + 2] * u[2], [on, under] = count(u, h);
     if (on > best && under < 0.08 * n) { best = on; up = u; at = h; }
   }
   if (!up || best < 0.03 * n) return null;
   for (let turn = 0; turn < 3; turn++) {                                      // the best plane through its points: y = a x + b z + c
-    let m = 0, sx = 0, sy = 0, sz = 0; const on = [];
-    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i] * up[0] + P[i + 1] * up[1] + P[i + 2] * up[2] - at) < thick) { on.push(i); m++; sx += P[i]; sy += P[i + 1]; sz += P[i + 2]; }
-    if (m < 10) return null;
+    let sx = 0, sy = 0, sz = 0; const on = [];
+    for (let i = 0; i < P.length; i += 3) if (Math.abs(P[i] * up[0] + P[i + 1] * up[1] + P[i + 2] * up[2] - at) < thick) { on.push(i); sx += P[i]; sy += P[i + 1]; sz += P[i + 2]; }
+    const m = on.length; if (m < 10) return null;
     sx /= m; sy /= m; sz /= m;
     let xx = 0, xz = 0, zz = 0, xy = 0, zy = 0;
     for (const i of on) { const x = P[i] - sx, y = P[i + 1] - sy, z = P[i + 2] - sz; xx += x * x; xz += x * z; zz += z * z; xy += x * y; zy += z * y; }
@@ -77,7 +77,7 @@ export function findFloor(data, T) {
 // splat's box is inside, it is a hollow thing (a statue) and not a place.
 export function findInside(data, T, N = 40) {
   let P = points(data, T, 60000); if (P.length < 600) return null;
-  const [lo, hi] = box(P, 0.02), cell = Math.max(...hi.map((v, i) => v - lo[i])) / N; if (!(cell > 0)) return null;
+  const [lo, hi] = box(P), cell = Math.max(...hi.map((v, i) => v - lo[i])) / N; if (!(cell > 0)) return null;
   P = points(data, T, 400000, cell);
   const dim = hi.map((v, i) => Math.max(1, Math.ceil((v - lo[i]) / cell)) + 2), org = lo.map(v => v - cell);       // one empty cell around it
   const id = (x, y, z) => (z * dim[1] + y) * dim[0] + x, hits = new Uint16Array(dim[0] * dim[1] * dim[2]);

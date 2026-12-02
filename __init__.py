@@ -42,6 +42,7 @@ _MODULES = [                        # nodes/<menu group>/<module>
     "nodes.post.nodes_post",
     "nodes.scene3d.nodes_scene3d",
     "nodes.scene3d.nodes_splat",
+    "nodes.scene3d.nodes_splat_lift",
     "nodes.scene3d.nodes_pieces",
     "nodes.scene3d.nodes_compensate",
     "nodes.scene3d.nodes_surroundings",

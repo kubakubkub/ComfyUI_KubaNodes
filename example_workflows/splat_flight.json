@@ -331,7 +331,7 @@
     720,
     60,
     "smooth",
-    24,
+    25,
     1,
     "#000000"
    ],
@@ -342,7 +342,7 @@
     "height": 720,
     "fov": 60,
     "ease": "smooth",
-    "fps": 24,
+    "fps": 25,
     "splat_size": 1,
     "background": "#000000"
    }
