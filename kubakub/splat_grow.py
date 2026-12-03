@@ -316,10 +316,70 @@ def record(fill, z_new, okm, cam, photo, full=False):
             "ok": rs(okm, cv2.INTER_NEAREST) > 0.5, "full": bool(full)}
 
 
-def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None):
+# graphics card memory of the training, measured (street picture, 0.8-1.2 M splats, photo + 0 to 5 filled views of 1824x1024,
+# what the card really holds incl. the allocator's spare blocks; fitted, then the largest miss added to FIXED_BYTES)
+KEEP_BYTES = 11        # per (pixel, splat) pair of a view's box estimate (its pair lists, kept)
+BUILD_BYTES = 23       # ... of the largest view, while it is (re)built
+SPLAT_BYTES = 700      # per splat: its values, gradients, Adam, the projection with its gradients
+FIXED_BYTES = 4.5 * 2**30   # one training step's draw (PAIRS_PER_STEP pairs), the photo's pictures, spare blocks
+MIN_VIEW = 128         # a filled view is not trained smaller than this many pixels high
+FREE_PART = 0.9        # the training plans with at most this part of the free graphics card memory
+
+
+def need(pairs, n_splats):
+    """The graphics card memory the training needs: every view's pair lists kept, the largest one being built again
+    on top, the splats, one training step's draw."""
+    return KEEP_BYTES * sum(pairs) + BUILD_BYTES * max(pairs, default=0) + SPLAT_BYTES * n_splats + FIXED_BYTES
+
+
+def fit_views(views, recs, n_splats, free, near):
+    """Filled views made smaller (half, the one with most pairs first) until the training fits into free bytes; the
+    photo keeps its size. recs: their pictures, made smaller with them (copies). -> (views, recs, notes).
+    Raises when even the smallest views do not fit: a clear message instead of a card that runs out mid-training
+    (on Windows the driver then borrows system memory, slows to a crawl and can stop the computer)."""
+    recs = [dict(r) for r in recs]
+    pairs = [v.pairs() for v in views]
+    notes = {}
+    while need(pairs, n_splats) > FREE_PART * free:
+        can = [i for i in range(1, len(views)) if views[i].h // 2 >= MIN_VIEW]
+        if not can:
+            raise RuntimeError(
+                f"splat grow: the training would need about {need(pairs, n_splats) / 2**30:.1f} GB of graphics card "
+                f"memory, {free / 2**30:.1f} GB are free ({n_splats:,} splats; the camera came very close to some). "
+                "Lower how_far or max_steps, or close other programs that use the card.")
+        i = max(can, key=lambda j: pairs[j])
+        r, v = recs[i - 1], views[i]
+        w, h = max(16, v.w // 2), v.h // 2
+        rs = (lambda a, it: cv2.resize(a.astype(np.float32), (w, h), interpolation=it))
+        r.update(rgb=rs(r["rgb"], cv2.INTER_AREA), lz=rs(r["lz"], cv2.INTER_NEAREST), ok=rs(r["ok"], cv2.INTER_NEAREST) > 0.5,
+                 f=r["f"] * w / v.w)
+        views[i] = st._View(v.s, v.R, v.eye, w, h, r["f"], r["f"], w / 2, h / 2, near, build=False)
+        pairs[i] = views[i].pairs()
+        notes[i] = f"view {i} trained at {w}x{h} (memory)"
+    return views, recs, [notes[i] for i in sorted(notes)]
+
+
+def band_of(view):
+    """How many rows of a view one training step draws: BAND, fewer where its rows hold so many pairs that one step
+    would draw more than PAIRS_PER_STEP (the camera close to big splats)."""
+    per_row = int((view.rows[1:] - view.rows[:-1]).max()) if view.h else 1
+    return int(min(BAND, view.h, max(16, st.PAIRS_PER_STEP // max(per_row, 1))))
+
+
+def free_memory(dev):
+    """Free bytes on dev (cached blocks handed back first); None off the graphics card (no plan needed)."""
+    if dev.type != "cuda":
+        return None
+    torch.cuda.empty_cache()
+    return torch.cuda.mem_get_info(dev)[0]
+
+
+def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=None):
     """g's first n splats (and the new ones among them) trained against the photo and every filled view in recs.
+    free: bytes of graphics card memory to plan with (None: what the card has free; on the processor no plan).
     -> (the splat, how many of it are tuned (the rest: the layer behind edges), notes)."""
     mid = photo.middle
+    free = free_memory(dev) if free is None else free        # before the splats go to the card: need() counts them
     with torch.inference_mode(False), torch.enable_grad():
         spl = st._Splats(g, n, dev)
         with torch.no_grad():
@@ -327,23 +387,30 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None):
             spl.P["op"].copy_(torch.log(o / (1 - o)))
         K = photo.K
         views = [st._View(spl, torch.eye(3, device=dev), torch.zeros(3, device=dev), photo.w, photo.h,
-                          K[0] * photo.w, K[1] * photo.h, K[2] * photo.w, K[3] * photo.h, 0.01 * mid)]
+                          K[0] * photo.w, K[1] * photo.h, K[2] * photo.w, K[3] * photo.h, 0.01 * mid, build=False)]
+        for r in recs:
+            h, w = r["rgb"].shape[:2]
+            views.append(st._View(spl, torch.tensor(r["R"], dtype=torch.float32, device=dev), torch.tensor(r["eye"], dtype=torch.float32, device=dev),
+                                  w, h, r["f"], r["f"], w / 2, h / 2, 0.01 * mid, build=False))
+        fitted = []
+        if free is not None:
+            views, recs, fitted = fit_views(views, recs, len(g["xyz"]), free, 0.01 * mid)
+        for vw in views:
+            vw.build()
         tgt = [torch.from_numpy(photo.rgb).to(dev)]
         lz = [torch.from_numpy(np.log(np.maximum(photo.z, 1e-9)).astype(np.float32)).to(dev)]
         okz = [torch.from_numpy(photo.ok).to(dev)]
         for r in recs:
-            h, w = r["rgb"].shape[:2]
-            views.append(st._View(spl, torch.tensor(r["R"], dtype=torch.float32, device=dev), torch.tensor(r["eye"], dtype=torch.float32, device=dev),
-                                  w, h, r["f"], r["f"], w / 2, h / 2, 0.01 * mid))
             tgt.append(torch.from_numpy(r["rgb"]).to(dev))
             lz.append(torch.from_numpy(r["lz"]).to(dev))
             okz.append(torch.from_numpy(r["ok"]).to(dev))
+        band = [band_of(vw) for vw in views]
         seen_photo = torch.zeros(len(g["xyz"]), device=dev)
         seen = torch.zeros(len(g["xyz"]), device=dev)
         with torch.no_grad():
             for i, vw in enumerate(views):
-                for r0 in range(0, vw.h, 128):
-                    vw.draw(r0, min(vw.h, r0 + 128), seen_photo if i == 0 else seen)
+                for r0 in range(0, vw.h, band[i]):
+                    vw.draw(r0, min(vw.h, r0 + band[i]), seen_photo if i == 0 else seen)
         tunable = (seen + seen_photo)[:n] > st.SEEN
         # what the photo shows stays the photo's - unless a filled view comes closer and sees it larger (finer)
         g0 = {k: v[:n].to(dev).float() for k, v in g.items()}
@@ -358,8 +425,8 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None):
         def error(i):
             e = 0.0
             with torch.no_grad():
-                for r0 in range(0, views[i].h, BAND):
-                    im, _, _ = views[i].draw(r0, min(views[i].h, r0 + BAND))
+                for r0 in range(0, views[i].h, band[i]):
+                    im, _, _ = views[i].draw(r0, min(views[i].h, r0 + band[i]))
                     e += float(((im - tgt[i][r0:r0 + len(im)]) ** 2).sum())
             return 10 * math.log10(1 / max(e / tgt[i].numel(), 1e-12))
         before = error(0)
@@ -370,9 +437,10 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None):
             if it and it % st.REBUILD == 0:
                 for vw in views:
                     vw.build()
+                band = [band_of(vw) for vw in views]
             i = 0 if it % 2 == 0 or not recs else 1 + (it // 2) % len(recs)
             hh = views[i].h
-            bd = min(BAND, hh)
+            bd = min(band[i], hh)
             r0 = int(torch.randint(0, hh - bd + 1, (1,)))
             im, cov, dep = views[i].draw(r0, r0 + bd)
             t = tgt[i][r0:r0 + bd]
@@ -402,7 +470,7 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None):
                    "opacity": op[alive].cpu(), "sh": ((col[alive] - 0.5) / sp.C0)[:, None, :].cpu()}
             n_keep = int(alive[:n].sum())
         del spl, views, opt
-    return out, n_keep, [f"the photo's own view {before:.1f} -> {after:.1f} dB"]
+    return out, n_keep, [f"the photo's own view {before:.1f} -> {after:.1f} dB", *fitted]
 
 
 def split(g, mask):

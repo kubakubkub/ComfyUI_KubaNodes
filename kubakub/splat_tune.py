@@ -185,21 +185,34 @@ def _project(splats, R, eye, fx, fy, cx, cy, grow=1.0, zmin=1e-6):
 class _View:
     """One camera and its (pixel, splat) pairs, by pixel and then by depth."""
 
-    def __init__(self, splats, R, eye, w, h, fx, fy, cx, cy, near):
+    def __init__(self, splats, R, eye, w, h, fx, fy, cx, cy, near, build=True):
         self.s, self.R, self.eye, self.w, self.h, self.k, self.near = splats, R, eye, w, h, (fx, fy, cx, cy), near
-        self.build()
+        if build:
+            self.build()
+
+    def _boxes(self):
+        """Every splat's projection and the box of pixels it may touch; ok = the splats in this view's list."""
+        w, h = self.w, self.h
+        z, px, py, ia, ib, id_, a, d, _, _ = _project(self.s, self.R, self.eye, *self.k, grow=GROW, zmin=0.1 * self.near)
+        rx, ry = sp.CUT * a.sqrt(), sp.CUT * d.sqrt()
+        x0, x1 = (px - rx).floor().clamp(0, w), (px + rx).ceil().clamp(0, w)
+        y0, y1 = (py - ry).floor().clamp(0, h), (py + ry).ceil().clamp(0, h)
+        # a splat the camera is almost inside covers the whole picture: left out of this view's list (the large
+        # soft splats of a sky or a wall further away stay)
+        close = (z < NEAR_BIG * self.near) & ((x1 - x0) * (y1 - y0) > MAX_BOX * w * h)
+        ok = ((z > self.near) & (x1 > x0) & (y1 > y0) & ~close).nonzero().flatten()
+        return z, px, py, ia, ib, id_, x0, x1, y0, y1, ok
+
+    def pairs(self):
+        """At most how many (pixel, splat) pairs build() makes (the boxes; the ellipses inside them are fewer)."""
+        with torch.no_grad():
+            *_, x0, x1, y0, y1, ok = self._boxes()
+            return int(((x1 - x0)[ok] * (y1 - y0)[ok]).sum())
 
     def build(self):
         dev, w, h = self.s.dev, self.w, self.h
         with torch.no_grad():
-            z, px, py, ia, ib, id_, a, d, _, _ = _project(self.s, self.R, self.eye, *self.k, grow=GROW, zmin=0.1 * self.near)
-            rx, ry = sp.CUT * a.sqrt(), sp.CUT * d.sqrt()
-            x0, x1 = (px - rx).floor().clamp(0, w), (px + rx).ceil().clamp(0, w)
-            y0, y1 = (py - ry).floor().clamp(0, h), (py + ry).ceil().clamp(0, h)
-            # a splat the camera is almost inside covers the whole picture: left out of this view's list (the large
-            # soft splats of a sky or a wall further away stay)
-            close = (z < NEAR_BIG * self.near) & ((x1 - x0) * (y1 - y0) > MAX_BOX * w * h)
-            ok = ((z > self.near) & (x1 > x0) & (y1 > y0) & ~close).nonzero().flatten()
+            z, px, py, ia, ib, id_, x0, x1, y0, y1, ok = self._boxes()
             n = len(z)
             rank = torch.empty(n, dtype=torch.long, device=dev)
             rank[torch.argsort(z)] = torch.arange(n, device=dev)

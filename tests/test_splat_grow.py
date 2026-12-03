@@ -172,6 +172,50 @@ p3 = sp.render({k: v.float() for k, v in g3.items()}, c0, W, H, ph.fov)[0].numpy
 db3 = 10 * math.log10(1 / float(((p3 - rgb) ** 2).mean()))
 check("closer: the photo's own view is kept", db3 > db[0] - 1.0, f"{db[0]:.1f} -> {db3:.1f} dB")
 
+# ---- memory: the training plans with the free graphics card memory instead of running out mid-way
+sg.MIN_VIEW = 16                                   # the made-up views are only 80 high
+with torch.inference_mode(False):
+    spl = st._Splats(g3, n3, dev)
+    eye3 = lambda r: (torch.tensor(r["R"], dtype=torch.float32), torch.tensor(r["eye"], dtype=torch.float32))   # noqa: E731
+    mk = (lambda r: st._View(spl, *eye3(r), r["rgb"].shape[1], r["rgb"].shape[0], r["f"], r["f"],
+                             r["rgb"].shape[1] / 2, r["rgb"].shape[0] / 2, 0.01 * middle, build=False))
+    vph = st._View(spl, torch.eye(3), torch.zeros(3), W, H, F * W, F * W, W / 2, H / 2, 0.01 * middle, build=False)
+    recs_m = [rec, rec3]
+    vs = [vph] + [mk(r) for r in recs_m]
+    pr = [v.pairs() for v in vs]
+    built = st._View(spl, *eye3(rec3), rec3["rgb"].shape[1], rec3["rgb"].shape[0], rec3["f"], rec3["f"],
+                     rec3["rgb"].shape[1] / 2, rec3["rgb"].shape[0] / 2, 0.01 * middle)
+    check("memory: the pair estimate is never below what is built", pr[2] >= len(built.pix), f"{pr[2]:,} >= {len(built.pix):,}")
+    full = sg.need(pr, len(g3["xyz"]))
+    same, recs_same, nt = sg.fit_views(list(vs), recs_m, len(g3["xyz"]), full / sg.FREE_PART * 1.01, 0.01 * middle)
+    check("memory: enough free = nothing changes", not nt and [v.h for v in same] == [v.h for v in vs])
+    tight = (sg.need([pr[0], pr[1], pr[2] // 4 + 1], len(g3["xyz"])) + 1) / sg.FREE_PART
+    small, recs_small, nt = sg.fit_views(list(vs), recs_m, len(g3["xyz"]), tight, 0.01 * middle)
+    check("memory: short of memory = the view with most pairs halved, the photo kept, its picture with it",
+          small[0].h == H and small[2].h == vs[2].h // 2 and recs_small[1]["rgb"].shape[0] == small[2].h
+          and recs_m[1]["rgb"].shape[0] == vs[2].h and abs(recs_small[1]["f"] * 2 - rec3["f"]) < 1.0,
+          "; ".join(nt))
+    try:
+        sg.fit_views(list(vs), recs_m, len(g3["xyz"]), 1e6, 0.01 * middle)
+        check("memory: far too little = a clear message", False)
+    except RuntimeError as e:
+        check("memory: far too little = a clear message", "graphics card" in str(e) and "how_far" in str(e))
+    for v in vs:
+        v.build()
+    old_pps = st.PAIRS_PER_STEP
+    st.PAIRS_PER_STEP = 1000
+    try:
+        bands = [sg.band_of(v) for v in vs]
+    finally:
+        st.PAIRS_PER_STEP = old_pps
+    check("memory: rows with many pairs = fewer rows per training step", all(16 <= b <= sg.BAND for b in bands)
+          and min(bands) < min(sg.BAND, H), f"{bands}")
+    del spl, vs, built, same, small
+with torch.inference_mode():
+    gt, nt_, notes_t = sg.train(g3, n3, ph, [rec, rec3], dev, steps=4, free=tight)
+check("memory: training on a short card trains the smaller view, says so", any("(memory)" in t for t in notes_t)
+      and all(bool(torch.isfinite(v).all()) for v in gt.values()), "; ".join(notes_t))
+
 # ---- the node
 try:
     from nodes.scene3d import nodes_splat_grow as ng  # noqa: E402

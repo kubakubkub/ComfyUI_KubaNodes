@@ -136,7 +136,11 @@ class KUBA_SplatGrow(io.ComfyNode):
         def depth_of(pic):
             with torch.inference_mode():
                 geo = nmg.MoGeInference.execute(moge_model, torch.from_numpy(pic)[None], 9, fov_x, 1, True, True, 3).args[0]
-            return geo["depth"][0].float().cpu().numpy(), geo["mask"][0].cpu().numpy() > 0
+            out = geo["depth"][0].float().cpu().numpy(), geo["mask"][0].cpu().numpy() > 0
+            del geo
+            mm.unload_all_models()                      # the training right after needs the whole card
+            free_vram()
+            return out
 
         pos, k = -1, 0                                  # -1: the start itself (wider than the photo) is grown too
         while k < most:
