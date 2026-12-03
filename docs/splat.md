@@ -73,6 +73,43 @@ so outdoors the speeds of the flight fit the street around the camera.
 On the processor, start ComfyUI with `--fp32-text-enc`: in half precision MoGe can give no usable depth there, and
 *Run MoGe Panorama Inference* can then run for hours.
 
+## Fly further: splat grow
+
+**kubakub splat grow** lets the camera go much further than one photo carries: around the corner, a long way down
+the street, an orbit around the square. Start with [`splat_grow.json`](../example_workflows/splat_grow.json).
+
+*image to splat* (a photo, quality `tuned`) -> **kubakub splat grow** -> **kubakub splat flight** (motion `ahead`: it
+flies the grown path). It needs Flux 2 Klein (model, text encoder, VAE) and the MoGe model of image to splat.
+
+Along the flight you choose, it looks at the splat frame by frame. At the first frame with enough holes it stops and:
+
+1. renders the splat from there, a film frame wide and a little wider than the flight sees;
+2. Klein paints the holes (4 steps), its colours are matched to the splat's;
+3. MoGe gives the painted view a depth, tied smoothly to the depth the splat already has there (no step at the edge);
+4. new splats fill only the holes; long smears behind edges are squashed and the guessed layer behind edges goes
+   where the painted view shows what is really there;
+5. the photo and every painted view are trained together. What the photo shows clearly stays the photo's.
+
+Where the camera comes much closer than the photo was (walking into a street), the splats there are drawn blurry:
+that part is painted again lightly, for detail, and the splats there are split into smaller ones.
+
+| Setting | What it does |
+|---|---|
+| `prompt` | what the camera will find around: the surroundings, not the thing in the middle (it would be painted a second time). Empty: "the rest of the same place" |
+| `motion` | the flight to grow for, as in splat flight: ahead, wiggle, turn, orbit, rise |
+| `how_far` | in times splat flight's own move: 2 = an orbit of 40 degrees, a turn of 60, twice as far ahead |
+| `seed` | Klein's seed |
+| `max_steps` (more) | at most this many grow steps; the report says when the rest of the flight still has holes |
+| `paint_steps` (more) | Klein's sampling steps: 4 for the distilled Klein, about 30 for a base model |
+
+Outputs: the grown `splat` (its own flight is the grown path), `painted` (every painted view, to check) and a
+`report` (what each step did, and how well the photo's own view held). A second grow node can go on from the first.
+
+- About 1.5-2 minutes a step on a 12 GB card; an orbit of 40 degrees takes 3-4 steps, about 7-8 minutes.
+- Klein and the training take turns on the card: Klein is unloaded before each training.
+- Open places (squares, streets, facades) grow best. Close columns and thin things in front (an arcade from inside)
+  get torn once the camera goes far around them: keep `how_far` low there.
+
 ## From the flight to the final video
 
 | Connect | To | What for |

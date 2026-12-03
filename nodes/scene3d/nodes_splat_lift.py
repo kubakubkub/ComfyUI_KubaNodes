@@ -122,6 +122,11 @@ class KUBA_ImageToSplat(io.ComfyNode):
         splat.kubakub_views = sp.ahead({"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}, 0.15 * middle)
         splat.kubakub_solid = g["xyz"].norm(dim=-1) < 0.5 * far
         splat.kubakub_scale = 6.0 * middle               # the size of the place: speeds and the near limit follow it
+        if K is not None:                                # for kubakub splat grow: the photo, its depth and camera
+            h, w = dist.shape
+            splat.kubakub_photo = {"rgb": rgb, "z": (dist * rays[..., 2]).astype(np.float32), "ok": ok & (dist < 0.5 * far),
+                                   "K": (K[0] / w, K[1] / h, K[2] / w, K[3] / h), "middle": middle, "n_front": first,
+                                   "tuned": bool(tuned), "far": far}
         report = "\n".join([f"{'a panorama' if pano else 'a photo'} {rgb.shape[1]}x{rgb.shape[0]}: {n:,} splats "
                             f"({n - first:,} of them behind edges) in {time.perf_counter() - t0:.1f} s", *notes])
         log.info("[KUBA image to splat] %s", report.replace("\n", " | "))

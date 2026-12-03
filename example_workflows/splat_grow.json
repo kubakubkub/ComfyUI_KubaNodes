@@ -1,0 +1,1056 @@
+{
+  "id": "07fc519a-586b-40dc-b0d8-5da9da9ac2f6",
+  "revision": 0,
+  "last_node_id": 14,
+  "last_link_id": 14,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MarkdownNote",
+      "pos": [
+        0,
+        -40
+      ],
+      "size": [
+        460,
+        900
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "## splat grow: fly further than the photo saw\n\n1. Choose your photo in **Load Image** and press **Run**. **kubakub image to splat** makes a splat from it (quality **tuned**).\n2. **kubakub splat grow** flies the path you choose in **motion** and **how_far**. Wherever the splat has holes, Flux 2 Klein paints them, MoGe gives them depth and new splats fill them, step by step. Where the camera comes much closer than the photo, it paints the blurry part again, sharper.\n3. **kubakub splat flight** (motion **ahead**) flies the grown path and makes the film.\n\n**prompt**: describe the surroundings, what the camera will find: *old plastered houses with slate roofs around an empty cobblestone square*. Not the thing in the middle: it would be painted a second time. Empty = \"the rest of the same place\".\n\n**motion**: orbit = around what is ahead, turn = stands and turns, ahead = walks into the picture, rise = up, looking down.\n**how_far**: 1 = what one photo carries, 2 = twice (an orbit of 40 degrees). More = more steps.\n\nAbout 1.5-2 minutes a grow step on a 12 GB card; the **report** says what each step did, **painted** shows every painted view.\n\nModels: `flux-2-klein-4b-fp8` (or 9B), `qwen_3_4b_fp8_mixed` (type flux2), `flux2-vae`, `moge_3_vitl_fp16`.\n\n**Next:** `splat_to_video.json` lets a video model repaint the flight."
+      ],
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 2,
+      "type": "LoadImage",
+      "pos": [
+        500,
+        0
+      ],
+      "size": [
+        320,
+        340
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "*",
+          "widget": {
+            "name": "image"
+          },
+          "link": null
+        },
+        {
+          "name": "upload",
+          "type": "*",
+          "widget": {
+            "name": "upload"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            2
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "example.png",
+        "image"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "LoadMoGeModel",
+      "pos": [
+        500,
+        400
+      ],
+      "size": [
+        320,
+        60
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model_name",
+          "type": "*",
+          "widget": {
+            "name": "model_name"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MOGE_MODEL",
+          "type": "MOGE_MODEL",
+          "links": [
+            1,
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadMoGeModel"
+      },
+      "widgets_values": [
+        "moge_3_vitl_fp16.safetensors"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "MoGeInference",
+      "pos": [
+        500,
+        520
+      ],
+      "size": [
+        320,
+        230
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "moge_model",
+          "type": "MOGE_MODEL",
+          "link": 1
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 2
+        },
+        {
+          "name": "resolution_level",
+          "type": "*",
+          "widget": {
+            "name": "resolution_level"
+          },
+          "link": null
+        },
+        {
+          "name": "fov_x_degrees",
+          "type": "*",
+          "widget": {
+            "name": "fov_x_degrees"
+          },
+          "link": null
+        },
+        {
+          "name": "batch_size",
+          "type": "*",
+          "widget": {
+            "name": "batch_size"
+          },
+          "link": null
+        },
+        {
+          "name": "force_projection",
+          "type": "*",
+          "widget": {
+            "name": "force_projection"
+          },
+          "link": null
+        },
+        {
+          "name": "apply_mask",
+          "type": "*",
+          "widget": {
+            "name": "apply_mask"
+          },
+          "link": null
+        },
+        {
+          "name": "refine_steps",
+          "type": "*",
+          "widget": {
+            "name": "refine_steps"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "moge_geometry",
+          "type": "MOGE_GEOMETRY",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MoGeInference"
+      },
+      "widgets_values": [
+        9,
+        0.0,
+        4,
+        true,
+        true,
+        3
+      ]
+    },
+    {
+      "id": 5,
+      "type": "KUBA_ImageToSplat",
+      "pos": [
+        860,
+        0
+      ],
+      "size": [
+        340,
+        150
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "moge_geometry",
+          "type": "MOGE_GEOMETRY",
+          "link": 3
+        },
+        {
+          "name": "detail",
+          "type": "*",
+          "widget": {
+            "name": "detail"
+          },
+          "link": null
+        },
+        {
+          "name": "behind_edges",
+          "type": "*",
+          "widget": {
+            "name": "behind_edges"
+          },
+          "link": null
+        },
+        {
+          "name": "quality",
+          "type": "*",
+          "widget": {
+            "name": "quality"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "splat",
+          "type": "SPLAT",
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KUBA_ImageToSplat"
+      },
+      "widgets_values": [
+        2048,
+        10,
+        "tuned"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "UNETLoader",
+      "pos": [
+        860,
+        220
+      ],
+      "size": [
+        340,
+        90
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "unet_name",
+          "type": "*",
+          "widget": {
+            "name": "unet_name"
+          },
+          "link": null
+        },
+        {
+          "name": "weight_dtype",
+          "type": "*",
+          "widget": {
+            "name": "weight_dtype"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            5
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "flux-2-klein-4b-fp8.safetensors",
+        "default"
+      ]
+    },
+    {
+      "id": 7,
+      "type": "CLIPLoader",
+      "pos": [
+        860,
+        350
+      ],
+      "size": [
+        340,
+        110
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip_name",
+          "type": "*",
+          "widget": {
+            "name": "clip_name"
+          },
+          "link": null
+        },
+        {
+          "name": "type",
+          "type": "*",
+          "widget": {
+            "name": "type"
+          },
+          "link": null
+        },
+        {
+          "name": "device",
+          "type": "*",
+          "widget": {
+            "name": "device"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen_3_4b_fp8_mixed.safetensors",
+        "flux2",
+        "default"
+      ]
+    },
+    {
+      "id": 8,
+      "type": "VAELoader",
+      "pos": [
+        860,
+        500
+      ],
+      "size": [
+        340,
+        60
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "*",
+          "widget": {
+            "name": "vae_name"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "flux2-vae.safetensors"
+      ]
+    },
+    {
+      "id": 9,
+      "type": "KUBA_SplatGrow",
+      "pos": [
+        1240,
+        0
+      ],
+      "size": [
+        400,
+        420
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "splat",
+          "type": "SPLAT",
+          "link": 4
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 5
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 6
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 7
+        },
+        {
+          "name": "moge_model",
+          "type": "MOGE_MODEL",
+          "link": 8
+        },
+        {
+          "name": "prompt",
+          "type": "*",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": null
+        },
+        {
+          "name": "motion",
+          "type": "*",
+          "widget": {
+            "name": "motion"
+          },
+          "link": null
+        },
+        {
+          "name": "how_far",
+          "type": "*",
+          "widget": {
+            "name": "how_far"
+          },
+          "link": null
+        },
+        {
+          "name": "seed",
+          "type": "*",
+          "widget": {
+            "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "name": "max_steps",
+          "type": "*",
+          "widget": {
+            "name": "max_steps"
+          },
+          "link": null
+        },
+        {
+          "name": "paint_steps",
+          "type": "*",
+          "widget": {
+            "name": "paint_steps"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "splat",
+          "type": "SPLAT",
+          "links": [
+            9
+          ]
+        },
+        {
+          "name": "painted",
+          "type": "IMAGE",
+          "links": [
+            13
+          ]
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": [
+            14
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KUBA_SplatGrow"
+      },
+      "widgets_values": [
+        "photo of the rest of the same place, its surroundings continued, nothing new standing in it, the same light, sharp, realistic",
+        "orbit left",
+        2.0,
+        0,
+        "fixed",
+        6,
+        4
+      ]
+    },
+    {
+      "id": 10,
+      "type": "KUBA_SplatFlight",
+      "pos": [
+        1680,
+        0
+      ],
+      "size": [
+        560,
+        665
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "splat",
+          "type": "SPLAT",
+          "link": 9
+        },
+        {
+          "name": "views",
+          "type": "*",
+          "widget": {
+            "name": "views"
+          },
+          "link": null
+        },
+        {
+          "name": "seconds",
+          "type": "*",
+          "widget": {
+            "name": "seconds"
+          },
+          "link": null
+        },
+        {
+          "name": "width",
+          "type": "*",
+          "widget": {
+            "name": "width"
+          },
+          "link": null
+        },
+        {
+          "name": "height",
+          "type": "*",
+          "widget": {
+            "name": "height"
+          },
+          "link": null
+        },
+        {
+          "name": "fov",
+          "type": "*",
+          "widget": {
+            "name": "fov"
+          },
+          "link": null
+        },
+        {
+          "name": "ease",
+          "type": "*",
+          "widget": {
+            "name": "ease"
+          },
+          "link": null
+        },
+        {
+          "name": "fps",
+          "type": "*",
+          "widget": {
+            "name": "fps"
+          },
+          "link": null
+        },
+        {
+          "name": "splat_size",
+          "type": "*",
+          "widget": {
+            "name": "splat_size"
+          },
+          "link": null
+        },
+        {
+          "name": "background",
+          "type": "*",
+          "widget": {
+            "name": "background"
+          },
+          "link": null
+        },
+        {
+          "name": "motion",
+          "type": "*",
+          "widget": {
+            "name": "motion"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            10
+          ]
+        },
+        {
+          "name": "depth",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "alpha",
+          "type": "MASK",
+          "links": []
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": [
+            11
+          ]
+        },
+        {
+          "name": "cameras",
+          "type": "LOAD3D_CAMERA",
+          "links": []
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KUBA_SplatFlight"
+      },
+      "widgets_values": [
+        "",
+        8,
+        1280,
+        720,
+        60,
+        "smooth",
+        25,
+        1,
+        "#000000",
+        "ahead"
+      ]
+    },
+    {
+      "id": 11,
+      "type": "CreateVideo",
+      "pos": [
+        2280,
+        0
+      ],
+      "size": [
+        290,
+        180
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 10
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "widget": {
+            "name": "fps"
+          },
+          "link": 11
+        },
+        {
+          "name": "bit_depth",
+          "type": "*",
+          "widget": {
+            "name": "bit_depth"
+          },
+          "link": null
+        },
+        {
+          "name": "color_space",
+          "type": "*",
+          "widget": {
+            "name": "color_space"
+          },
+          "link": null
+        },
+        {
+          "name": "chroma_subsampling",
+          "type": "*",
+          "widget": {
+            "name": "chroma_subsampling"
+          },
+          "link": null
+        },
+        {
+          "name": "codec",
+          "type": "*",
+          "widget": {
+            "name": "codec"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CreateVideo"
+      },
+      "widgets_values": [
+        25,
+        "auto",
+        "sRGB",
+        "auto",
+        "none"
+      ]
+    },
+    {
+      "id": 12,
+      "type": "SaveVideo",
+      "pos": [
+        2610,
+        0
+      ],
+      "size": [
+        400,
+        420
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 12
+        },
+        {
+          "name": "filename_prefix",
+          "type": "*",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        },
+        {
+          "name": "format",
+          "type": "*",
+          "widget": {
+            "name": "format"
+          },
+          "link": null
+        },
+        {
+          "name": "format.codec",
+          "type": "*",
+          "widget": {
+            "name": "format.codec"
+          },
+          "link": null
+        },
+        {
+          "name": "codec",
+          "type": "*",
+          "widget": {
+            "name": "codec"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": []
+        }
+      ],
+      "properties": {},
+      "widgets_values": [
+        "video/splat_grow",
+        "auto",
+        "auto",
+        "auto"
+      ]
+    },
+    {
+      "id": 13,
+      "type": "PreviewImage",
+      "pos": [
+        1240,
+        480
+      ],
+      "size": [
+        400,
+        360
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 13
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "PreviewImage"
+      },
+      "widgets_values": [],
+      "title": "painted views"
+    },
+    {
+      "id": 14,
+      "type": "PreviewAny",
+      "pos": [
+        1240,
+        900
+      ],
+      "size": [
+        400,
+        260
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "source",
+          "type": "*",
+          "link": 14
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": [],
+      "title": "what each grow step did"
+    }
+  ],
+  "links": [
+    [
+      1,
+      3,
+      0,
+      4,
+      0,
+      "MOGE_MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      4,
+      1,
+      "IMAGE"
+    ],
+    [
+      3,
+      4,
+      0,
+      5,
+      0,
+      "MOGE_GEOMETRY"
+    ],
+    [
+      4,
+      5,
+      0,
+      9,
+      0,
+      "SPLAT"
+    ],
+    [
+      5,
+      6,
+      0,
+      9,
+      1,
+      "MODEL"
+    ],
+    [
+      6,
+      7,
+      0,
+      9,
+      2,
+      "CLIP"
+    ],
+    [
+      7,
+      8,
+      0,
+      9,
+      3,
+      "VAE"
+    ],
+    [
+      8,
+      3,
+      0,
+      9,
+      4,
+      "MOGE_MODEL"
+    ],
+    [
+      9,
+      9,
+      0,
+      10,
+      0,
+      "SPLAT"
+    ],
+    [
+      10,
+      10,
+      0,
+      11,
+      0,
+      "IMAGE"
+    ],
+    [
+      11,
+      10,
+      3,
+      11,
+      2,
+      "FLOAT"
+    ],
+    [
+      12,
+      11,
+      0,
+      12,
+      0,
+      "VIDEO"
+    ],
+    [
+      13,
+      9,
+      1,
+      13,
+      0,
+      "IMAGE"
+    ],
+    [
+      14,
+      9,
+      2,
+      14,
+      0,
+      "STRING"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.7,
+      "offset": [
+        60,
+        90
+      ]
+    }
+  },
+  "version": 0.4
+}

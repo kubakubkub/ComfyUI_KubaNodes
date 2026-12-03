@@ -1,0 +1,192 @@
+"""kubakub splat grow (kubakub/splat_grow.py and its node) on the CPU, without a model: the made-up scene of
+test_splat_lift, the picture model replaced by the true picture and the depth model by the true depth (at another
+scale, as a depth model gives it)."""
+import math
+import os
+import sys
+
+import numpy as np
+import torch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.argv = sys.argv[:1] + ["--cpu"]
+import _pack  # noqa: E402,F401
+from kubakub import splat as sp  # noqa: E402
+from kubakub import splat_grow as sg  # noqa: E402
+from kubakub import splat_lift as sl  # noqa: E402
+from kubakub import splat_tune as st  # noqa: E402
+
+FAILED = []
+
+
+def check(name, ok, detail=""):
+    print(("ok   " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
+    if not ok:
+        FAILED.append(name)
+
+
+def truth(c, w, h, fov):
+    """The exact picture and depth along the view of the sample scene from camera c."""
+    right, up, fwd = (sp.flip(a) for a in sp.axes(c))
+    f = h / 2 / math.tan(math.radians(fov) / 2)
+    x, y = np.meshgrid((np.arange(w) + 0.5 - w / 2) / f, (np.arange(h) + 0.5 - h / 2) / f)
+    d = fwd + x[..., None] * right - y[..., None] * up
+    n = np.linalg.norm(d, axis=-1, keepdims=True)
+    rgb, dist = sl.trace(sp.flip(c["p"]), d / n)
+    return rgb.astype(np.float32), (dist / n[..., 0]).astype(np.float32)
+
+
+dev = torch.device("cpu")
+start = {"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}
+
+# ---- the flight to grow for
+for motion in sp.MOTIONS:
+    v = sg.grow_views(start, motion, 2.0, 2.0)
+    check(f"grow views, {motion}: start where the photo was, all numbers", v[0]["p"] == [0.0, 0.0, 0.0]
+          and all(np.isfinite([*x["p"], x["yaw"], x["pitch"]]).all() for x in v))
+v = sg.grow_views(start, "turn right", 2.0, 2.0)
+check("turn right, twice as far: 60 degrees, in place", abs(v[-1]["yaw"] - 60) < 1e-6 and v[-1]["p"] == [0.0, 0.0, 0.0])
+v = sg.grow_views(start, "orbit left", 2.0, 2.0)
+centre = np.array(start["p"]) + sp.axes(start)[2] * 2.0
+check("orbit: every view at the same distance from the middle, 40 degrees",
+      all(abs(np.linalg.norm(np.subtract(x["p"], centre)) - 2.0) < 1e-6 for x in v) and abs(v[-1]["yaw"] - 40) < 1e-6,
+      f"{len(v)} views")
+v = sg.grow_views(start, "ahead", 2.0, 1.0)
+check("ahead: forwards (the views look along -Z)", v[-1]["p"][2] < -0.5)
+cams = sg.grow_cameras(sg.grow_views(start, "orbit left", 2.0, 2.0), 2.0, 8)
+turns = [abs(b["yaw"] - a["yaw"]) for a, b in zip([start] + cams, cams)]
+check("grow cameras: small steps, the last one at the end", max(turns) <= sg.STEP_TURN + 1e-6 and abs(cams[-1]["yaw"] - 40) < 1e-3,
+      f"{len(cams)} steps, largest {max(turns):.1f} deg")
+check("grow cameras: at most max_steps", len(sg.grow_cameras(sg.grow_views(start, "turn left", 2.0, 5.0), 2.0, 3)) == 3)
+
+# ---- drapes: a splat stretched along its ray at a depth jump is squashed; from the photo it looks the same
+z = np.full((40, 60), 4.0, np.float32)
+z[:, 30:] = 8.0
+photo = sg.Photo(np.full((40, 60, 3), 0.5, np.float32), z, np.ones(z.shape, bool), (0.6, 0.9, 0.5, 0.5), 5.0)
+xyz = np.array([[0.0, 0.0, 6.0], [0.0, 0.0, 6.0]], np.float32)
+q_long = [1.0, 0.0, 0.0, 0.0]                                  # identity: sizes along x, y, z of the photo's frame
+g = sp.packed(xyz, np.array([[0.02, 0.02, 1.5], [0.3, 0.3, 0.01]], np.float32), np.array([q_long, q_long], np.float32),
+              0.9, np.full((2, 3), 0.5, np.float32))
+s = sg.stretch(g)
+d = sg.drapes(g, photo)
+check("drapes: the long one along the ray, not the flat one", bool(d[0]) and not bool(d[1]), f"stretch {s.round(1)}")
+q = sg.squash(g, d)
+check("squashed: no longer long along the ray, as wide across", sg.stretch(q)[0] < 1.0
+      and abs(float(q["scale"][0].max()) - 0.02) < 1e-3 and torch.equal(q["scale"][1], g["scale"][1]))
+c0 = {"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}
+a = sp.render({k: v.float() for k, v in g.items()}, c0, 60, 40, 60.0)[0]
+b = sp.render({k: v.float() for k, v in q.items()}, c0, 60, 40, 60.0)[0]
+check("squashed: from the photo the same picture", float((a - b).abs().max()) < 0.02, f"{float((a - b).abs().max()):.3f}")
+
+# ---- colours and depth of a painted view
+rng = np.random.default_rng(0)
+fill = rng.random((64, 64, 3)).astype(np.float32)
+hole = np.zeros((64, 64), bool)
+hole[:, 40:] = True
+raw = (fill * 0.8 + 0.1).astype(np.float32)
+m = sg.match_colours(fill, raw, hole)
+check("colour match: the model's shift is undone in the holes", float(np.abs(m - fill)[hole].max()) < 1e-3)
+zr = np.full((64, 64), 3.0, np.float32)
+zr[hole] = 0
+zn, scale = sg.tie_depth(np.full((64, 64), 1.5, np.float32), np.ones((64, 64), bool), zr, hole)
+check("depth tie: another scale is found, the holes follow", abs(scale - 2.0) < 1e-3 and float(np.abs(zn - 3.0).max()) < 1e-2)
+try:
+    sg.tie_depth(np.ones((64, 64), np.float32), np.ones((64, 64), bool), np.zeros((64, 64), np.float32), np.ones((64, 64), bool))
+    check("depth tie: a view without anything known says so", False)
+except ValueError as e:
+    check("depth tie: a view without anything known says so", "steps smaller" in str(e))
+
+yy, xx = np.mgrid[0:200, 0:300]
+ramp = (2 + xx / 300).astype(np.float32)
+mid_hole = (xx > 100) & (xx < 220) & (yy > 50) & (yy < 160)
+zt, _ = sg.tie_depth(np.ones(ramp.shape, np.float32), np.ones(ramp.shape, bool), np.where(mid_hole, 0, ramp), mid_hole)
+check("harmonic tie: a sloped surface goes on through the hole, no seam", float(np.abs(zt - ramp)[mid_hole].max()) < 0.01,
+      f"largest error {float(np.abs(zt - ramp)[mid_hole].max()):.4f}")
+
+# ---- one grow step on the made-up scene: the painted view is the truth, the depth model gives half the distances
+W, H, F = 120, 80, 0.6
+rays, px, length = sl.photo_rays(W, H, F, F * W / H)
+rgb, dist = sl.trace((0, 0, 0), rays)
+zph = (dist * rays[..., 2]).astype(np.float32)
+g0, n0 = st.start(rgb, dist, rays, px, 10.0)
+K = (F, F * W / H, 0.5, 0.5)
+middle = float(np.median(dist))
+torch.manual_seed(0)
+with torch.inference_mode():
+    tuned, _ = st.tune({k: v.clone() for k, v in g0.items()}, n0, rgb, zph, np.ones(zph.shape, bool),
+                       (F * W, F * W, W / 2, H / 2), middle, 40, dev)
+n1 = len(tuned["xyz"]) - (len(g0["xyz"]) - n0)
+ph = sg.Photo(rgb, zph, np.ones(zph.shape, bool), K, middle)
+cam = sg.grow_views(start, "turn right", middle, 1.0)[-1]
+flight = sg.flight_cameras(sg.grow_views(start, "turn right", middle, 1.0), middle)
+j, share = sg.next_camera(sg.seen_front(tuned, n1, ph), ph, flight, 0, dev)
+check("scan: the first frame of the turn with enough hole is found", j is not None and 0 < j < len(flight) and share > sg.TRIGGER,
+      f"frame {j} of {len(flight) - 1}, {share * 100:.0f} %")
+still = sg.flight_cameras([start, start], middle)
+check("scan: a flight that stays where the photo was: only its start, wider than the photo, is grown",
+      sg.next_camera(sg.seen_front(tuned, n1, ph), ph, still, -1, dev)[0] == 0)
+check("grown views: a film frame wide, a little wider than the flight sees", ph.vw / ph.vh > 1.7 and ph.vfov >= sg.VIEW_FOV + sg.MARGIN,
+      f"{ph.vw}x{ph.vh}, {ph.vfov:.0f} deg")
+pre, hole, dep, covered, blur = sg.holes(tuned, n1, ph, cam, dev)
+check("a turned view has holes", hole.mean() > 0.1, f"{hole.mean() * 100:.0f} %")
+true_rgb, true_z = truth(cam, ph.vw, ph.vh, ph.vfov)
+fill = np.where(hole[..., None], true_rgb, pre.astype(np.float32) / 255).astype(np.float32)
+with torch.inference_mode():
+    grown, n2, rec, notes = sg.grow_step(tuned, n1, ph, cam, fill, true_rgb, hole, dep, lambda pic: (true_z * 0.5, np.ones(true_z.shape, bool)),
+                                         [], dev, steps=40)
+fine = all(bool(torch.isfinite(v).all()) for v in grown.values())
+check("grown: only numbers, more splats", fine and len(grown["xyz"]) > len(tuned["xyz"]), notes[0])
+_, hole2, _, _, _ = sg.holes(grown, n2, ph, cam, dev)
+check("grown: the turned view has (almost) no holes left", hole2.mean() < 0.25 * hole.mean(), f"{hole.mean() * 100:.0f} -> {hole2.mean() * 100:.0f} %")
+seen_new = sp.render({k: v.float() for k, v in grown.items()}, cam, ph.vw, ph.vh, ph.vfov)[0].numpy()
+err = float(np.abs(seen_new - true_rgb)[hole].mean())
+check("grown: what was added is the true scene", err < 0.1,   # a checkerboard at 144x80: blocks blur it a little
+      f"mean error in the holes {err:.3f}")
+p0 = sp.render({k: v.float() for k, v in tuned.items()}, c0, W, H, ph.fov)[0].numpy()
+p1 = sp.render({k: v.float() for k, v in grown.items()}, c0, W, H, ph.fov)[0].numpy()
+db = [10 * math.log10(1 / float(((p - rgb) ** 2).mean())) for p in (p0, p1)]
+check("grown: the photo's own view is kept", db[1] > db[0] - 1.0, f"{db[0]:.1f} -> {db[1]:.1f} dB")
+
+# ---- coming close: the splats there are drawn blurry, found, split and trained sharp
+near_cam = {"p": [0.0, 0.0, -0.6 * middle], "yaw": 0.0, "pitch": 0.0}       # straight ahead, 60 % of the way
+_, h3, _, _, blur3 = sg.holes(tuned, n1, ph, near_cam, dev)
+check("closer: the blurry part is found", blur3.mean() > 0.2, f"{blur3.mean() * 100:.0f} % blurry, {h3.mean() * 100:.0f} % holes")
+_, _, _, _, blur0 = sg.holes(tuned, n1, ph, start, dev)
+check("closer: from where the photo was nothing is blurry", blur0.mean() < 0.02, f"{blur0.mean() * 100:.1f} %")
+true3, tz3 = truth(near_cam, ph.vw, ph.vh, ph.vfov)
+before3 = sp.render({k: v.float() for k, v in tuned.items()}, near_cam, ph.vw, ph.vh, ph.vfov)[0].numpy()
+with torch.inference_mode():
+    g3, n3, rec3, notes3 = sg.grow_step(tuned, n1, ph, near_cam, true3, true3, h3, tz3, lambda pic: (tz3 * 0.5, np.ones(tz3.shape, bool)),
+                                        [], dev, steps=60, blur=blur3)
+after3 = sp.render({k: v.float() for k, v in g3.items()}, near_cam, ph.vw, ph.vh, ph.vfov)[0].numpy()
+sh = [sg.sharpness((np.clip(a, 0, 1) * 255).astype(np.uint8)) for a in (before3, after3)]
+e3 = [float(np.abs(a - true3)[blur3].mean()) for a in (before3, after3)]
+check("closer: split for detail, truer there", "split for detail" in notes3[0] and rec3["rgb"].shape[0] == ph.vh
+      and e3[1] < e3[0], f"{notes3[0].split(',')[1].strip()}; error {e3[0]:.3f} -> {e3[1]:.3f}; sharpness {sh[0]:.1f} -> {sh[1]:.1f}")
+ph.refs.append((rec3["R"], rec3["eye"]))
+_, _, _, _, blur4 = sg.holes(g3, n3, ph, near_cam, dev)
+check("closer: once refined from there, the same view is not blurry again", blur4.mean() < 0.02, f"{blur4.mean() * 100:.1f} %")
+ph.refs.clear()
+p3 = sp.render({k: v.float() for k, v in g3.items()}, c0, W, H, ph.fov)[0].numpy()
+db3 = 10 * math.log10(1 / float(((p3 - rgb) ** 2).mean()))
+check("closer: the photo's own view is kept", db3 > db[0] - 1.0, f"{db[0]:.1f} -> {db3:.1f} dB")
+
+# ---- the node
+try:
+    from nodes.scene3d import nodes_splat_grow as ng  # noqa: E402
+    from comfy_api.latest import Types  # noqa: E402
+except ImportError:
+    ng = None
+if ng:
+    plain = Types.SPLAT(tuned["xyz"][None], tuned["scale"][None], tuned["rot"][None], tuned["opacity"][None, :, None], tuned["sh"][None])
+    try:
+        ng.KUBA_SplatGrow.execute(plain, None, None, None, None)
+        check("node: a splat without a photo says so", False)
+    except ValueError as e:
+        check("node: a splat without a photo says so", "from a photo" in str(e))
+else:
+    print("skip the node: the pack is not inside ComfyUI")
+
+print("\nALL OK" if not FAILED else f"\n{len(FAILED)} FAILED: {FAILED}")
+sys.exit(1 if FAILED else 0)

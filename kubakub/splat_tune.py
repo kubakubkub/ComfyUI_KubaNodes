@@ -92,8 +92,9 @@ def surfels(rgb, dist, rays, px):
     for (i, j), k in zip(((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)), range(7, 13)):
         C[:, i, j] = C[:, j, i] = M[:, k]
     C -= mu[:, :, None] * mu[:, None, :]                                                # the points' own spread
-    nl = M[:, 17:20] / np.maximum(np.linalg.norm(M[:, 17:20], axis=1, keepdims=True), 1e-12)
     ray = mu / np.linalg.norm(mu, axis=1, keepdims=True)
+    ln = np.linalg.norm(M[:, 17:20], axis=1, keepdims=True)
+    nl = np.where(ln > 1e-6, M[:, 17:20] / np.maximum(ln, 1e-12), -ray)                 # no normal (a broken depth): faces the eye
     cos = np.clip(np.abs((nl * ray).sum(1)), sl.SLANT, 1)
     t1 = ray - (ray * nl).sum(1, keepdims=True) * nl                                     # along the slant
     lt = np.linalg.norm(t1, axis=1, keepdims=True)
@@ -164,10 +165,12 @@ class _Splats:
                     "sh": ((col[alive] - 0.5) / sp.C0)[:, None, :].cpu()}
 
 
-def _project(splats, R, eye, fx, fy, cx, cy, grow=1.0):
+def _project(splats, R, eye, fx, fy, cx, cy, grow=1.0, zmin=1e-6):
+    """zmin: splats behind the camera or at it count as this far. Kept clear of 0: an infinite size there would make
+    the training's gradients NaN (inf * 0) even for splats that are never drawn (a turned camera has such splats)."""
     xyz, ls, q, op, col = splats.now()
     c = (xyz - eye) @ R.T
-    z = c[:, 2].clamp_min(1e-6)
+    z = c[:, 2].clamp_min(zmin)
     M = R[None] @ sp.rotations(q) * (ls.exp() * grow)[:, None, :]
     S = M @ M.transpose(1, 2)
     J = torch.zeros((len(z), 2, 3), device=z.device)
@@ -189,7 +192,7 @@ class _View:
     def build(self):
         dev, w, h = self.s.dev, self.w, self.h
         with torch.no_grad():
-            z, px, py, ia, ib, id_, a, d, _, _ = _project(self.s, self.R, self.eye, *self.k, grow=GROW)
+            z, px, py, ia, ib, id_, a, d, _, _ = _project(self.s, self.R, self.eye, *self.k, grow=GROW, zmin=0.1 * self.near)
             rx, ry = sp.CUT * a.sqrt(), sp.CUT * d.sqrt()
             x0, x1 = (px - rx).floor().clamp(0, w), (px + rx).ceil().clamp(0, w)
             y0, y1 = (py - ry).floor().clamp(0, h), (py + ry).ceil().clamp(0, h)
@@ -234,7 +237,7 @@ class _View:
         r1 = self.h if r1 is None else r1
         f0, f1 = int(self.rows[r0]), int(self.rows[r1])
         pix, gid, first = self.pix[f0:f1].long(), self.gid[f0:f1].long(), (self.start[f0:f1] - f0).long()
-        z, px, py, ia, ib, id_, _, _, op, col = _project(self.s, self.R, self.eye, *self.k)
+        z, px, py, ia, ib, id_, _, _, op, col = _project(self.s, self.R, self.eye, *self.k, zmin=0.1 * self.near)
         dx = (pix % self.w).float() + 0.5 - px[gid]
         dy = torch.div(pix, self.w, rounding_mode="floor").float() + 0.5 - py[gid]
         al = (op[gid] * torch.exp(-0.5 * (ia[gid] * dx * dx + 2 * ib[gid] * dx * dy + id_[gid] * dy * dy))).clamp(max=0.9999)
