@@ -322,7 +322,8 @@ KEEP_BYTES = 11        # per (pixel, splat) pair of a view's box estimate (its p
 BUILD_BYTES = 23       # ... of the largest view, while it is (re)built
 SPLAT_BYTES = 700      # per splat: its values, gradients, Adam, the projection with its gradients
 FIXED_BYTES = 4.5 * 2**30   # one training step's draw (PAIRS_PER_STEP pairs), the photo's pictures, spare blocks
-MIN_VIEW = 128         # a filled view is not trained smaller than this many pixels high
+MIN_VIEW = 128         # a filled view is not trained smaller than this many pixels high (nor in crops smaller)
+MAX_TILES = 3          # ... and in at most 3 x 3 crops
 FREE_PART = 0.9        # the training plans with at most this part of the free graphics card memory
 
 
@@ -332,31 +333,87 @@ def need(pairs, n_splats):
     return KEEP_BYTES * sum(pairs) + BUILD_BYTES * max(pairs, default=0) + SPLAT_BYTES * n_splats + FIXED_BYTES
 
 
+class Tiled:
+    """A filled view trained in n x n crops at full size, one crop's pair lists on the card at a time (the next crop
+    every SWITCH uses): the detail of a close view for a fraction of the memory. Looks like st._View to train()."""
+
+    SWITCH = 4
+
+    def __init__(self, spl, R, eye, w, h, f, near, n, rec, dev):
+        self.s, self.R, self.eye, self.f, self.near, self.n, self.rec, self.dev = spl, R, eye, f, near, n, rec, dev
+        xs, ys = np.linspace(0, w, n + 1).round().astype(int), np.linspace(0, h, n + 1).round().astype(int)
+        self.crops = [(xs[a], ys[b], xs[a + 1], ys[b + 1]) for b in range(n) for a in range(n)]
+        self.W, self.H, self.at, self.uses, self.view = w, h, -1, 0, None
+
+    def _crop_view(self, c):
+        x0, y0, x1, y1 = c
+        return st._View(self.s, self.R, self.eye, x1 - x0, y1 - y0, self.f, self.f, self.W / 2 - x0, self.H / 2 - y0,
+                        self.near, build=False)
+
+    def pairs(self):
+        return max(self._crop_view(c).pairs() for c in self.crops)
+
+    def use(self, k):
+        """Crop k built (the one before freed first) -> its targets (rgb, log depth, ok) on the card."""
+        self.view = None
+        if self.dev.type == "cuda":
+            torch.cuda.empty_cache()
+        self.at, self.uses = k, 0
+        self.view = self._crop_view(self.crops[k])
+        self.view.build()
+        x0, y0, x1, y1 = self.crops[k]
+        return tuple(torch.from_numpy(np.ascontiguousarray(self.rec[key][y0:y1, x0:x1])).to(self.dev) for key in ("rgb", "lz", "ok"))
+
+    def __getattr__(self, name):              # h, w, rows, draw, build: the crop now in use
+        return getattr(self.__dict__["view"], name)
+
+
 def fit_views(views, recs, n_splats, free, near):
-    """Filled views made smaller (half, the one with most pairs first) until the training fits into free bytes; the
-    photo keeps its size. recs: their pictures, made smaller with them (copies). -> (views, recs, notes).
-    Raises when even the smallest views do not fit: a clear message instead of a card that runs out mid-training
-    (on Windows the driver then borrows system memory, slows to a crawl and can stop the computer)."""
+    """Until the training fits into free bytes: the oldest filled views are left out (the newest one, the photo and
+    whatever views still fit stay; splats only a left-out view sees are then not tuned, so what it taught them stays),
+    then the newest is trained in 2 x 2, then 3 x 3 crops at full size (one crop on the card at a time), and only then
+    made smaller (half). Its detail is the point of the step: a closer view trained small gives nothing. recs: their pictures (copies). -> (views, recs, notes). Raises when even the photo and the newest
+    view at its smallest do not fit: a clear message instead of a card that runs out mid-training (on Windows the
+    driver then borrows system memory, slows to a crawl and can stop the computer)."""
     recs = [dict(r) for r in recs]
     pairs = [v.pairs() for v in views]
-    notes = {}
+    names = list(range(len(views)))                # the views' numbers as they came, for the notes
+    left, notes = [], []
     while need(pairs, n_splats) > FREE_PART * free:
-        can = [i for i in range(1, len(views)) if views[i].h // 2 >= MIN_VIEW]
-        if not can:
+        if len(views) > 2:                         # the oldest filled view out
+            left.append(names.pop(1))
+            views.pop(1), recs.pop(0), pairs.pop(1)
+            continue
+        v = views[-1] if len(views) > 1 else None
+        full_h = (v.H if isinstance(v, Tiled) else v.h) if v is not None else 0
+        can_tile = (v is not None and recs[-1].get("tiles", 1) < MAX_TILES
+                    and min(v.W if isinstance(v, Tiled) else v.w, full_h) // (recs[-1].get("tiles", 1) + 1) >= MIN_VIEW)
+        if v is None or (not can_tile and full_h // 2 < MIN_VIEW):
             raise RuntimeError(
                 f"splat grow: the training would need about {need(pairs, n_splats) / 2**30:.1f} GB of graphics card "
                 f"memory, {free / 2**30:.1f} GB are free ({n_splats:,} splats; the camera came very close to some). "
                 "Lower how_far or max_steps, or close other programs that use the card.")
-        i = max(can, key=lambda j: pairs[j])
-        r, v = recs[i - 1], views[i]
+        r = recs[-1]
+        if can_tile:                                # trained in crops at full size, one at a time
+            r["tiles"] = r.get("tiles", 1) + 1
+            views[-1] = Tiled(v.s, v.R, v.eye, v.W if isinstance(v, Tiled) else v.w, full_h, r["f"], near, r["tiles"], r, None)
+            pairs[-1] = views[-1].pairs()
+            notes = [f"view {names[-1]} trained in {r['tiles']}x{r['tiles']} crops (memory)"]
+            continue
+        if isinstance(v, Tiled):                    # back to one piece, half the size
+            r["tiles"] = 1
+            v = st._View(v.s, v.R, v.eye, v.W, v.H, r["f"], r["f"], v.W / 2, v.H / 2, near, build=False)
         w, h = max(16, v.w // 2), v.h // 2
         rs = (lambda a, it: cv2.resize(a.astype(np.float32), (w, h), interpolation=it))
         r.update(rgb=rs(r["rgb"], cv2.INTER_AREA), lz=rs(r["lz"], cv2.INTER_NEAREST), ok=rs(r["ok"], cv2.INTER_NEAREST) > 0.5,
                  f=r["f"] * w / v.w)
-        views[i] = st._View(v.s, v.R, v.eye, w, h, r["f"], r["f"], w / 2, h / 2, near, build=False)
-        pairs[i] = views[i].pairs()
-        notes[i] = f"view {i} trained at {w}x{h} (memory)"
-    return views, recs, [notes[i] for i in sorted(notes)]
+        views[-1] = st._View(v.s, v.R, v.eye, w, h, r["f"], r["f"], w / 2, h / 2, near, build=False)
+        pairs[-1] = views[-1].pairs()
+        notes = [f"view {names[-1]} trained at {w}x{h} (memory)"]
+    if left:
+        notes.insert(0, f"view{'s' if len(left) > 1 else ''} {', '.join(map(str, left))} left out of this step's training "
+                        "(memory; what they taught stays)")
+    return views, recs, notes
 
 
 def band_of(view):
@@ -395,22 +452,40 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
         fitted = []
         if free is not None:
             views, recs, fitted = fit_views(views, recs, len(g["xyz"]), free, 0.01 * mid)
-        for vw in views:
-            vw.build()
         tgt = [torch.from_numpy(photo.rgb).to(dev)]
         lz = [torch.from_numpy(np.log(np.maximum(photo.z, 1e-9)).astype(np.float32)).to(dev)]
         okz = [torch.from_numpy(photo.ok).to(dev)]
-        for r in recs:
-            tgt.append(torch.from_numpy(r["rgb"]).to(dev))
-            lz.append(torch.from_numpy(r["lz"]).to(dev))
-            okz.append(torch.from_numpy(r["ok"]).to(dev))
-        band = [band_of(vw) for vw in views]
+        for i, r in enumerate(recs, 1):
+            if r.get("tiles", 1) > 1:
+                views[i] = Tiled(spl, views[i].R, views[i].eye, r["rgb"].shape[1], r["rgb"].shape[0], r["f"], 0.01 * mid, r["tiles"], r, dev)
+                tgt.append(None), lz.append(None), okz.append(None)
+            else:
+                tgt.append(torch.from_numpy(r["rgb"]).to(dev))
+                lz.append(torch.from_numpy(r["lz"]).to(dev))
+                okz.append(torch.from_numpy(r["ok"]).to(dev))
         seen_photo = torch.zeros(len(g["xyz"]), device=dev)
         seen = torch.zeros(len(g["xyz"]), device=dev)
+
+        def look(i, vw):
+            b = band_of(vw)
+            for r0 in range(0, vw.h, b):
+                vw.draw(r0, min(vw.h, r0 + b), seen_photo if i == 0 else seen)
         with torch.no_grad():
             for i, vw in enumerate(views):
-                for r0 in range(0, vw.h, band[i]):
-                    vw.draw(r0, min(vw.h, r0 + band[i]), seen_photo if i == 0 else seen)
+                if isinstance(vw, Tiled):
+                    for k in range(len(vw.crops)):
+                        vw.use(k)
+                        look(i, vw)
+                    tgt[i], lz[i], okz[i] = vw.use(0)
+                else:
+                    vw.build()
+                    look(i, vw)
+                    if i:                           # one at a time: the lists are built again before training
+                        vw.pix = vw.gid = vw.start = None
+            for vw in views:
+                if not isinstance(vw, Tiled):
+                    vw.build()
+        band = [band_of(vw) for vw in views]
         tunable = (seen + seen_photo)[:n] > st.SEEN
         # what the photo shows stays the photo's - unless a filled view comes closer and sees it larger (finer)
         g0 = {k: v[:n].to(dev).float() for k, v in g.items()}
@@ -438,7 +513,18 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                 for vw in views:
                     vw.build()
                 band = [band_of(vw) for vw in views]
-            i = 0 if it % 2 == 0 or not recs else 1 + (it // 2) % len(recs)
+            if it % 2 == 0 or not recs:
+                i = 0
+            elif len(recs) == 1 or (it // 2) % 2 == 0:
+                i = len(recs)                          # the newest view: what this step is for
+            else:
+                i = 1 + (it // 4) % (len(recs) - 1)
+            vw = views[i]
+            if isinstance(vw, Tiled):
+                vw.uses += 1
+                if vw.uses > Tiled.SWITCH:
+                    tgt[i], lz[i], okz[i] = vw.use((vw.at + 1) % len(vw.crops))
+                    band[i] = band_of(vw)
             hh = views[i].h
             bd = min(band[i], hh)
             r0 = int(torch.randint(0, hh - bd + 1, (1,)))
@@ -473,28 +559,61 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
     return out, n_keep, [f"the photo's own view {before:.1f} -> {after:.1f} dB", *fitted]
 
 
-def split(g, mask):
-    """Every marked splat -> 4, each half as wide in its two widest directions, placed around where it was (the
-    usual densification): room for the finer detail a closer view brings."""
+NEEDLE = 3.0           # a splat this many times longer than its second axis is split along its length only
+PIECE_PX = 2.5         # ... into pieces about this long where the camera came closest (drawn pixels)
+MAX_PIECES = 12
+
+
+def pieces_of(g, foot):
+    """How many pieces each splat would become: a needle (long along one axis, as a wall the photo saw at a slant
+    leaves them) one per PIECE_PX of its drawn length; any other splat 4."""
+    s = torch.sort(g["scale"].float(), dim=1, descending=True).values.numpy()
+    needle = s[:, 0] > NEEDLE * np.maximum(s[:, 1], 1e-12)
+    return np.where(needle, np.clip(np.ceil(np.asarray(foot) / PIECE_PX), 2, MAX_PIECES), 4).astype(int)
+
+
+def split(g, mask, pieces=None):
+    """Every marked splat -> finer ones placed where it was (the usual densification), room for the finer detail a
+    closer view brings: a needle -> pieces[i] short ones along its length (halving across would leave needles); any
+    other -> 4, each half as wide in its two widest directions."""
     idx = torch.from_numpy(np.flatnonzero(mask))
     if not len(idx):
         return g
-    sel = {k: v[idx].float() for k, v in g.items()}
+    k = np.full(len(g["xyz"]), 4) if pieces is None else np.asarray(pieces)
+    sel = {key: v[idx].float() for key, v in g.items()}
     s = sel["scale"]
     M = sp.rotations(sel["rot"])                                         # columns: the splat's axes
     order = torch.argsort(s, dim=1, descending=True)
     a, b = order[:, 0], order[:, 1]
     ar = torch.arange(len(s))
-    ea, eb = M[ar, :, a] * s[ar, a, None] * 0.5, M[ar, :, b] * s[ar, b, None] * 0.5
-    s2 = s.clone()
-    s2[ar, a] *= 0.55
-    s2[ar, b] *= 0.55
+    long_ = s[ar, a] > NEEDLE * s[ar, b]
+    kk = torch.from_numpy(k[idx.numpy()]).long()
     kids = []
-    for sa, sb in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
-        kids.append({**sel, "xyz": sel["xyz"] + sa * ea + sb * eb, "scale": s2})
+    flat = ~long_                                        # 4 kids across the two widest axes
+    if flat.any():
+        f = flat.nonzero().flatten()
+        ea = M[f, :, a[f]] * s[f, a[f], None] * 0.5
+        eb = M[f, :, b[f]] * s[f, b[f], None] * 0.5
+        s2 = s[f].clone()
+        s2[torch.arange(len(f)), a[f]] *= 0.55
+        s2[torch.arange(len(f)), b[f]] *= 0.55
+        part = {key: v[f] for key, v in sel.items()}
+        for sa, sb in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            kids.append({**part, "xyz": part["xyz"] + sa * ea + sb * eb, "scale": s2})
+    for m in torch.unique(kk[long_]).tolist():           # needles: m pieces along the long axis, evenly over +-2 sigma
+        f = (long_ & (kk == m)).nonzero().flatten()
+        ax = M[f, :, a[f]] * s[f, a[f], None]
+        d = 4.0 / m                                      # the pieces' spacing, in sigmas of the needle
+        s2 = s[f].clone()
+        s2[torch.arange(len(f)), a[f]] *= 0.6 * d        # overlapping: no gaps between them
+        part = {key: v[f] for key, v in sel.items()}
+        for t in np.linspace(-2.0, 2.0, 2 * m + 1)[1::2]:
+            # together they draw the needle's own fall-off: each one as opaque as the needle is where it sits
+            op = (part["opacity"] * math.exp(-0.5 * t * t) * d / (0.6 * d * math.sqrt(2 * math.pi))).clamp(max=0.99)
+            kids.append({**part, "xyz": part["xyz"] + float(t) * ax, "scale": s2, "opacity": op})
     keep = torch.ones(len(g["xyz"]), dtype=torch.bool)
     keep[idx] = False
-    return {k: torch.cat([g[k][keep].float()] + [c[k] for c in kids]) for k in g}
+    return {key: torch.cat([g[key][keep].float()] + [c[key] for c in kids]) for key in g}
 
 
 def grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps=STEPS, stop=None, progress=None,
@@ -521,16 +640,21 @@ def grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps
         u = photo.vf * xc[:, 0] / zc + photo.vw / 2
         v = photo.vf * xc[:, 1] / zc + photo.vh / 2
         ins = (xc[:, 2] > 0.01 * photo.middle) & (u >= 0) & (u < photo.vw) & (v >= 0) & (v < photo.vh)
+        # every splat the view shows (not hidden behind what it draws in front), drawn wide, and come closer to
         big = np.zeros(len(foot), bool)
-        big[ins] = blur[v[ins].astype(int), u[ins].astype(int)] & (foot[ins] > BLUR_PX) & (closer(front, cam, photo.refs).numpy()[ins] > CLOSER)
-        if len(foot) + len(g["xyz"]) - n > MAX_SPLATS:
-            big[:] = False                                # full: the close part stays as it is
-        elif big.sum() > MAX_SPLIT:                       # the widest drawn ones first
-            keep = np.argsort(-np.where(big, foot, -1.0))[:MAX_SPLIT]
-            big[:] = False
-            big[keep] = True
+        ui, vi = u[ins].astype(int), v[ins].astype(int)
+        shown = (dep[vi, ui] > 0) & (xc[ins, 2] <= dep[vi, ui] * 1.05)
+        big[ins] = shown & (foot[ins] > BLUR_PX) & (closer(front, cam, photo.refs).numpy()[ins] > CLOSER)
+        pieces = pieces_of(front, foot)
+        room = MAX_SPLATS - (len(foot) + len(g["xyz"]) - n)
+        order = np.argsort(-np.where(big, foot, -1.0))   # the widest drawn ones first, as many as there is room for
+        extra = np.cumsum(pieces[order] - 1)
+        take = order[:int(np.searchsorted(extra, min(room, MAX_SPLIT)))]
+        cand = big.copy()
+        big[:] = False
+        big[take[cand[take]]] = True
         n_split = int(big.sum())
-        front = split(front, big)                         # the split ones move to the end of the front
+        front = split(front, big, pieces)                 # the split ones move to the end of the front
     R, eye = _camera(cam)
     xb = behind["xyz"].float().cpu().numpy()
     if len(xb):

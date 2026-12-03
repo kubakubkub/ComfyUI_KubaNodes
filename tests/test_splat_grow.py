@@ -172,6 +172,26 @@ p3 = sp.render({k: v.float() for k, v in g3.items()}, c0, W, H, ph.fov)[0].numpy
 db3 = 10 * math.log10(1 / float(((p3 - rgb) ** 2).mean()))
 check("closer: the photo's own view is kept", db3 > db[0] - 1.0, f"{db[0]:.1f} -> {db3:.1f} dB")
 
+# ---- needles (long along one axis: a wall the photo saw at a slant) are split along their length
+needle = {"xyz": torch.tensor([[0.0, 0.0, 5.0], [1.0, 0.0, 5.0]]), "scale": torch.tensor([[0.8, 0.02, 0.02], [0.1, 0.1, 0.01]]),
+          "rot": torch.tensor([[1.0, 0, 0, 0], [1.0, 0, 0, 0]]), "opacity": torch.tensor([0.9, 0.9]),
+          "sh": torch.zeros(2, 1, 3)}
+pc = sg.pieces_of(needle, np.array([20.0, 20.0]))
+cut = sg.split(needle, np.array([True, True]), pc)
+xs = cut["xyz"][:, 0]
+kids = torch.arange(len(cut["xyz"])) >= 4                 # the flat one's 4 kids come first, the needle's pieces after
+check("needles: split along their length into short pieces, over the same stretch; flat ones into 4",
+      pc[0] == 8 and pc[1] == 4 and len(cut["xyz"]) == 12 and int(kids.sum()) == 8
+      and float(xs[kids].min()) < -1.2 and float(xs[kids].max()) > 1.2
+      and float(cut["scale"][kids, 0].max()) < 0.25 and abs(float(cut["scale"][kids, 1].max()) - 0.02) < 1e-6,
+      f"pieces {pc.tolist()}, needle pieces {int(kids.sum())} from {float(xs[kids].min()):.2f} to {float(xs[kids].max()):.2f}, "
+      f"long sigma {float(cut['scale'][kids, 0].max()):.3f}")
+cam_n = {"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}
+a0 = sp.render({k: v[:1] for k, v in needle.items()}, cam_n, 200, 120, 60.0)[1].numpy()
+a1 = sp.render({k: v[kids] for k, v in cut.items()}, cam_n, 200, 120, 60.0)[1].numpy()
+check("needles: the pieces cover what the needle covered", abs(float(a1.sum()) / max(float(a0.sum()), 1e-9) - 1) < 0.2,
+      f"coverage {float(a0.sum()):.0f} -> {float(a1.sum()):.0f}")
+
 # ---- memory: the training plans with the free graphics card memory instead of running out mid-way
 sg.MIN_VIEW = 16                                   # the made-up views are only 80 high
 with torch.inference_mode(False):
@@ -189,12 +209,26 @@ with torch.inference_mode(False):
     full = sg.need(pr, len(g3["xyz"]))
     same, recs_same, nt = sg.fit_views(list(vs), recs_m, len(g3["xyz"]), full / sg.FREE_PART * 1.01, 0.01 * middle)
     check("memory: enough free = nothing changes", not nt and [v.h for v in same] == [v.h for v in vs])
-    tight = (sg.need([pr[0], pr[1], pr[2] // 4 + 1], len(g3["xyz"])) + 1) / sg.FREE_PART
+    tight = (sg.need([pr[0], pr[2]], len(g3["xyz"])) + 1) / sg.FREE_PART          # room for the photo + the newest
     small, recs_small, nt = sg.fit_views(list(vs), recs_m, len(g3["xyz"]), tight, 0.01 * middle)
-    check("memory: short of memory = the view with most pairs halved, the photo kept, its picture with it",
-          small[0].h == H and small[2].h == vs[2].h // 2 and recs_small[1]["rgb"].shape[0] == small[2].h
-          and recs_m[1]["rgb"].shape[0] == vs[2].h and abs(recs_small[1]["f"] * 2 - rec3["f"]) < 1.0,
-          "; ".join(nt))
+    check("memory: short of memory = the oldest view left out, the newest kept at full size, the photo kept",
+          len(small) == 2 and small[0].h == H and small[1].h == vs[2].h and len(recs_small) == 1
+          and recs_small[0]["rgb"].shape[0] == vs[2].h and "view 1 left out" in nt[0], "; ".join(nt))
+    tighter = (sg.need([pr[0], pr[2] // 2], len(g3["xyz"])) + 1) / sg.FREE_PART
+    small, recs_small, nt = sg.fit_views(list(vs), recs_m, len(g3["xyz"]), tighter, 0.01 * middle)
+    check("memory: shorter still = the newest trained in crops at full size, its picture kept whole",
+          len(small) == 2 and isinstance(small[1], sg.Tiled) and small[1].H == vs[2].h
+          and recs_small[0]["rgb"].shape[0] == vs[2].h and recs_small[0]["tiles"] >= 2
+          and small[1].pairs() < pr[2] and any("crops" in t for t in nt), "; ".join(nt))
+    mt0, sg.MAX_TILES = sg.MAX_TILES, 1               # crops not allowed: then the newest is made smaller
+    try:
+        small, recs_small, nt = sg.fit_views(list(vs), recs_m, len(g3["xyz"]), tighter, 0.01 * middle)
+    finally:
+        sg.MAX_TILES = mt0
+    fits = sg.need([v.pairs() for v in small], len(g3["xyz"])) <= sg.FREE_PART * tighter
+    check("memory: where crops are not enough, the newest is made smaller, its picture with it", fits and len(small) == 2
+          and not isinstance(small[1], sg.Tiled) and small[1].h < vs[2].h and recs_small[0]["rgb"].shape[0] == small[1].h
+          and recs_m[1]["rgb"].shape[0] == vs[2].h, "; ".join(nt))
     try:
         sg.fit_views(list(vs), recs_m, len(g3["xyz"]), 1e6, 0.01 * middle)
         check("memory: far too little = a clear message", False)
@@ -213,8 +247,24 @@ with torch.inference_mode(False):
     del spl, vs, built, same, small
 with torch.inference_mode():
     gt, nt_, notes_t = sg.train(g3, n3, ph, [rec, rec3], dev, steps=4, free=tight)
-check("memory: training on a short card trains the smaller view, says so", any("(memory)" in t for t in notes_t)
+check("memory: training on a short card leaves the old view out, says so", any("left out" in t for t in notes_t)
       and all(bool(torch.isfinite(v).all()) for v in gt.values()), "; ".join(notes_t))
+with torch.inference_mode():
+    gt2, _, notes_t2 = sg.train(g3, n3, ph, [rec, rec3], dev, steps=40, free=tighter)
+r3 = sp.render({k: v.float() for k, v in gt2.items()}, near_cam, ph.vw, ph.vh, ph.vfov)[0].numpy()
+e_t = float(np.abs(r3 - true3)[blur3].mean())
+mt = sg.MAX_TILES
+sg.MAX_TILES = 1
+try:
+    with torch.inference_mode():
+        gt3, _, notes_t3 = sg.train(g3, n3, ph, [rec, rec3], dev, steps=40, free=tighter)
+finally:
+    sg.MAX_TILES = mt
+r4 = sp.render({k: v.float() for k, v in gt3.items()}, near_cam, ph.vw, ph.vh, ph.vfov)[0].numpy()
+print("     (the same made smaller instead:", "; ".join(notes_t3), f"; error where refined {float(np.abs(r4 - true3)[blur3].mean()):.3f})")
+check("memory: training the newest view in crops works, all of it is trained", any("crops" in t for t in notes_t2)
+      and all(bool(torch.isfinite(v).all()) for v in gt2.values()) and e_t < e3[0] + 0.01,
+      f"{'; '.join(notes_t2)}; error where refined {e3[0]:.3f} -> {e_t:.3f}")
 
 # ---- the node
 try:
