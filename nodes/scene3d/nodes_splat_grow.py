@@ -133,7 +133,7 @@ class KUBA_SplatGrow(io.ComfyNode):
         bar = comfy.utils.ProgressBar(most * sg.STEPS)
         stop = mm.throw_exception_if_processing_interrupted
         painted = []
-        cond = clip.encode_from_tokens_scheduled(clip.tokenize(text))   # once: no text encoder reload every step
+        cond, stopped = None, False                     # the prompt is encoded once, at the first painting
         fov_x = float(np.degrees(2 * np.arctan(photo.vw / 2 / photo.vf)))
 
         def depth_of(pic):
@@ -156,8 +156,10 @@ class KUBA_SplatGrow(io.ComfyNode):
             if hole.mean() + 0.5 * blur.mean() < SKIP:
                 pos = j
                 continue
+            if cond is None:                                # once: no text encoder reload every step
+                cond = clip.encode_from_tokens_scheduled(clip.tokenize(text))
             if hole.mean() >= SKIP:
-                fill, raw = paint(model, clip, vae, pre, hole, text, int(seed) + k, int(paint_steps), reference=False, cond=cond)
+                fill, raw = paint(model, clip, vae, pre, hole, text, int(seed) + k, int(paint_steps), cond=cond)
             else:
                 fill = raw = pre.astype(np.float32) / 255
             if blur.mean() > 0.01:                          # came close: the blurry splats there are painted sharp
@@ -179,6 +181,7 @@ class KUBA_SplatGrow(io.ComfyNode):
                                                lambda i, total: bar.update_absolute(done + i * sg.STEPS // total, most * sg.STEPS), blur)
             except sg.NoRoom as e:                          # the card is full: keep what has grown so far
                 painted.pop()
+                stopped = True
                 log.warning("[KUBA splat grow] %s", e)
                 notes.append(f"stopped before step {k + 1} (at {j * 100 // (len(cams) - 1)} % of the flight): the graphics card "
                              f"is too small for more ({len(g['xyz']):,} splats) - the splat grown so far is kept; past this "
@@ -208,7 +211,8 @@ class KUBA_SplatGrow(io.ComfyNode):
         out.kubakub_photo = {**info, "n_front": n, "recs": recs}     # a second grow node goes on from here
         if not painted:
             painted = [cv2.resize(photo.rgb, (photo.vw, photo.vh), interpolation=cv2.INTER_AREA)]
-            notes.append("nothing was painted: the flight stays where the splat already has everything")
+            if not stopped:
+                notes.append("nothing was painted: the flight stays where the splat already has everything")
         images = torch.from_numpy(np.stack(painted).astype(np.float32))
         report = "\n".join([f"{motion}, {float(how_far):g} x as far: {k} grow step(s), {len(g['xyz']):,} splats in "
                             f"{time.perf_counter() - t0:.0f} s", *notes,

@@ -489,9 +489,7 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                     tgt[i], lz[i], okz[i] = vw.use(0)
                 else:
                     vw.build()
-                    look(i, vw)
-                    if i:                           # one at a time: the lists are built again before training
-                        vw.pix = vw.gid = vw.start = None
+                    look(i, vw)                     # the lists stay: the splats do not change before the training
             for vw in views:
                 if not isinstance(vw, Tiled) and vw.pix is None:     # the photo's lists are still there
                     vw.build()
