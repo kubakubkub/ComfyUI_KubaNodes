@@ -32,7 +32,7 @@ from .nodes_splat import splats_of
 log = logging.getLogger("KUBA.regions")
 
 SKIP = 0.03            # a view with less hole than this needs no painting
-REFINE = 0.5           # where the camera came close, the view is painted again this strongly (0 = kept, 1 = new)
+REFINE = 1.0           # where the camera came close, the view is painted again (1 = fully new, the render as reference keeps the layout)
 
 
 def paint(model, clip, vae, pre, hole, prompt, seed, steps, strength=1.0):
