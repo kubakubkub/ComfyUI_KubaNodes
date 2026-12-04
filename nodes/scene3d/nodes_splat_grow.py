@@ -35,7 +35,7 @@ SKIP = 0.03            # a view with less hole than this needs no painting
 REFINE = 1.0           # where the camera came close, the view is painted again (1 = fully new, the render as reference keeps the layout)
 
 
-def paint(model, clip, vae, pre, hole, prompt, seed, steps, strength=1.0, reference=True):
+def paint(model, clip, vae, pre, hole, prompt, seed, steps, strength=1.0, reference=True, cond=None):
     """The holes of a view (pre: (h, w, 3) uint8 with a soft first guess in them) painted by the picture model, from
     scratch (strength 1) or over what is there (less: only the last part of the noise, for detail).
     -> (kept outside the holes, the model's whole picture), both (h, w, 3) float 0..1."""
@@ -46,7 +46,8 @@ def paint(model, clip, vae, pre, hole, prompt, seed, steps, strength=1.0, refere
     pixels = torch.from_numpy(img)[None]
     lat = {"samples": vae.encode(pixels)}
     masked = {**lat, "noise_mask": torch.from_numpy(msk).reshape(1, 1, H, W)}
-    cond = clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
+    if cond is None:                                    # the same prompt every step: encode it once (no reload)
+        cond = clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
     # reference: the view itself is shown to the model (keeps the layout); without, the holes' smudged first guess is not copied
     pos = nem.ReferenceLatent.execute(cond, lat).args[0] if reference else cond
     neg = core.ConditioningZeroOut().zero_out(cond)[0]
@@ -132,6 +133,7 @@ class KUBA_SplatGrow(io.ComfyNode):
         bar = comfy.utils.ProgressBar(most * sg.STEPS)
         stop = mm.throw_exception_if_processing_interrupted
         painted = []
+        cond = clip.encode_from_tokens_scheduled(clip.tokenize(text))   # once: no text encoder reload every step
         fov_x = float(np.degrees(2 * np.arctan(photo.vw / 2 / photo.vf)))
 
         def depth_of(pic):
@@ -155,12 +157,12 @@ class KUBA_SplatGrow(io.ComfyNode):
                 pos = j
                 continue
             if hole.mean() >= SKIP:
-                fill, raw = paint(model, clip, vae, pre, hole, text, int(seed) + k, int(paint_steps), reference=False)
+                fill, raw = paint(model, clip, vae, pre, hole, text, int(seed) + k, int(paint_steps), reference=False, cond=cond)
             else:
                 fill = raw = pre.astype(np.float32) / 255
             if blur.mean() > 0.01:                          # came close: the blurry splats there are painted sharp
                 fill, raw2 = paint(model, clip, vae, (fill * 255).round().astype(np.uint8), blur, text, int(seed) + 1000 + k,
-                                   int(paint_steps), REFINE)
+                                   int(paint_steps), REFINE, cond=cond)
                 raw = np.where(blur[..., None], raw2, raw).astype(np.float32)
             else:
                 blur = None
@@ -171,9 +173,17 @@ class KUBA_SplatGrow(io.ComfyNode):
             mm.unload_all_models()                          # the training needs the card
             free_vram()
             done = k * sg.STEPS
+            steps = sg.steps_for(hole.mean() + 0.5 * (blur.mean() if blur is not None else 0.0))
             try:
-                g, n, rec, more = sg.grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, sg.STEPS, stop,
-                                               lambda i, total: bar.update_absolute(done + i, most * sg.STEPS), blur)
+                g, n, rec, more = sg.grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps, stop,
+                                               lambda i, total: bar.update_absolute(done + i * sg.STEPS // total, most * sg.STEPS), blur)
+            except sg.NoRoom as e:                          # the card is full: keep what has grown so far
+                painted.pop()
+                log.warning("[KUBA splat grow] %s", e)
+                notes.append(f"stopped before step {k + 1} (at {j * 100 // (len(cams) - 1)} % of the flight): the graphics card "
+                             f"is too small for more ({len(g['xyz']):,} splats) - the splat grown so far is kept; past this "
+                             "point the flight shows holes. Lower how_far, or close other programs that use the card.")
+                break
             finally:
                 if dev.type == "cuda":
                     torch.cuda.empty_cache()

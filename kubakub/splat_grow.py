@@ -23,7 +23,8 @@ from . import splat_tune as st
 STRETCH = 2.5          # longer along the ray than across it by more than this = a drape
 TOP_NEW = 16           # the largest block of a filled view, in pixels (a generated picture is smooth: big blocks = blur)
 HOLE_COV = 0.6         # where the splat covers less than this, the view has a hole (soft blends above it are none)
-STEPS = 240            # training steps of one grow step
+STEPS = 160            # training steps of one grow step (at most; fewer where the view had little to fill)
+MIN_STEPS = 100        # ... and at least
 PHOTO_SEEN = 0.5       # splats the photo shows with more weight than this are only tuned on the photo's steps
 BAND = 256
 VIEW_ASPECT = 16 / 9    # the grown views are at least this wide: a film frame (the photo may be narrower)
@@ -368,6 +369,10 @@ class Tiled:
         return getattr(self.__dict__["view"], name)
 
 
+class NoRoom(RuntimeError):
+    """The next grow step does not fit on the graphics card (the node then stops growing and keeps what it has)."""
+
+
 def fit_views(views, recs, n_splats, free, near):
     """Until the training fits into free bytes: the oldest filled views are left out (the newest one, the photo and
     whatever views still fit stay; splats only a left-out view sees are then not tuned, so what it taught them stays),
@@ -389,7 +394,7 @@ def fit_views(views, recs, n_splats, free, near):
         can_tile = (v is not None and recs[-1].get("tiles", 1) < MAX_TILES
                     and min(v.W if isinstance(v, Tiled) else v.w, full_h) // (recs[-1].get("tiles", 1) + 1) >= MIN_VIEW)
         if v is None or (not can_tile and full_h // 2 < MIN_VIEW):
-            raise RuntimeError(
+            raise NoRoom(
                 f"splat grow: the training would need about {need(pairs, n_splats) / 2**30:.1f} GB of graphics card "
                 f"memory, {free / 2**30:.1f} GB are free ({n_splats:,} splats; the camera came very close to some). "
                 "Lower how_far or max_steps, or close other programs that use the card.")
@@ -429,6 +434,11 @@ def free_memory(dev):
         return None
     torch.cuda.empty_cache()
     return torch.cuda.mem_get_info(dev)[0]
+
+
+def steps_for(share):
+    """Training steps of a grow step whose view had this share to fill (holes + half the blurry part)."""
+    return int(round(min(STEPS, max(MIN_STEPS, STEPS * (0.5 + share)))))
 
 
 def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=None):
@@ -483,7 +493,7 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                     if i:                           # one at a time: the lists are built again before training
                         vw.pix = vw.gid = vw.start = None
             for vw in views:
-                if not isinstance(vw, Tiled):
+                if not isinstance(vw, Tiled) and vw.pix is None:     # the photo's lists are still there
                     vw.build()
         band = [band_of(vw) for vw in views]
         tunable = (seen + seen_photo)[:n] > st.SEEN
@@ -509,16 +519,16 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
         for it in range(steps):
             if stop:
                 stop()
-            if it and it % st.REBUILD == 0:
+            if it == steps // 2:                       # the splats moved a little: the lists made again once
                 for vw in views:
                     vw.build()
                 band = [band_of(vw) for vw in views]
-            if it % 2 == 0 or not recs:
+            if it % 4 == 0 or not recs:                # the photo (tuned already): a quarter
                 i = 0
-            elif len(recs) == 1 or (it // 2) % 2 == 0:
-                i = len(recs)                          # the newest view: what this step is for
+            elif it % 4 != 2 or len(recs) == 1:
+                i = len(recs)                          # the newest view: what this step is for, half
             else:
-                i = 1 + (it // 4) % (len(recs) - 1)
+                i = 1 + (it // 4) % (len(recs) - 1)    # the older filled views take turns in the last quarter
             vw = views[i]
             if isinstance(vw, Tiled):
                 vw.uses += 1
@@ -543,8 +553,8 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
             old = {k: v.detach().clone() for k, v in P.items()}
             opt.step()
             with torch.no_grad():
-                for k, v in P.items():
-                    v[~hit] = old[k][~hit]
+                for k, v in P.items():                 # what was not hit stays (no boolean index: no wait for the card)
+                    v.copy_(torch.where(hit.view(-1, *[1] * (v.dim() - 1)), v, old[k]))
             if progress:
                 progress(it + 1, steps)
         views[0].build()
