@@ -16,18 +16,19 @@ choose it in `model_file`.
 
 ## A splat from one picture
 
-**kubakub image to splat** makes a splat from one 360 panorama or one photo, with the depth of ComfyUI's MoGe nodes.
+**kubakub splatter** makes a splat from one 360 panorama or one photo, with the depth of ComfyUI's MoGe nodes. Connect
+Flux 2 Klein too and it grows the splat further than the picture carries ([below](#fly-further-grow-the-splat)).
 Start with [`image_to_splat.json`](../example_workflows/image_to_splat.json): choose any photo in *Load Image* and
-press Run. With nothing connected, **kubakub image to splat** shows a sample with two rooms.
+press Run. With nothing connected, **kubakub splatter** shows a sample with two rooms.
 
-- **Photo:** *Load Image* and *Load MoGe Model* -> *Run MoGe Inference* -> **kubakub image to splat** ->
+- **Photo:** *Load Image* and *Load MoGe Model* -> *Run MoGe Inference* -> **kubakub splatter** ->
   **kubakub splat flight**. It only shows what is ahead.
 - **360 panorama** (twice as wide as high): the same with *Run MoGe Panorama Inference*. You can look all around.
   A normal photo in the panorama node gives a broken splat.
 
 The example has two switches (ComfyUI's *If/Else Switch*):
 
-- **upscale the picture first** (on): SeedVR2 7B makes the picture twice as big before MoGe. Image to splat makes one
+- **upscale the picture first** (on): SeedVR2 7B makes the picture twice as big before MoGe. Splatter makes one
   splat per pixel, so a bigger picture gives more splats and stays sharp when the camera comes close. In a test, a
   1024 px photo gave 1.5 million splats, upscaled 6 million (about 1 minute more). For a picture over about 2000 px,
   set its **scale_multiplier** to 1 or switch it off.
@@ -44,7 +45,7 @@ Connected directly, the flight's own views start where the picture was taken.
 |---|---|
 | `detail` | the longer side in splats, never more than the picture has; a panorama at 2048 makes about 1.6 million splats |
 | `behind_edges` | how far surfaces go on behind the things in front of them, in degrees; closes the gaps when the camera moves; 0 = off |
-| `quality` | `fast`: one splat per pixel, in seconds. `tuned` (a photo): splats of every size, trained against the photo, about one minute; see below |
+| `quality` | `tuned` (a photo): splats of every size, trained against the photo, about one minute; see below. `fast`: one splat per pixel, in seconds |
 
 ### quality tuned
 
@@ -73,13 +74,14 @@ so outdoors the speeds of the flight fit the street around the camera.
 On the processor, start ComfyUI with `--fp32-text-enc`: in half precision MoGe can give no usable depth there, and
 *Run MoGe Panorama Inference* can then run for hours.
 
-## Fly further: splat grow
+## Fly further: grow the splat
 
-**kubakub splat grow** lets the camera go much further than one photo carries: around the corner, a long way down
-the street, an orbit around the square. Start with [`splat_grow.json`](../example_workflows/splat_grow.json).
+With Flux 2 Klein connected (`model`, `clip`, `vae`) and the MoGe model (`moge_model`), **kubakub splatter** lets the
+camera go much further than one photo carries: around the corner, a long way down the street, an orbit around the
+square. Start with [`splat_grow.json`](../example_workflows/splat_grow.json).
 
-*image to splat* (a photo, quality `tuned`) -> **kubakub splat grow** -> **kubakub splat flight** (motion `ahead`: it
-flies the grown path). It needs Flux 2 Klein (model, text encoder, VAE) and the MoGe model of image to splat.
+*Run MoGe Inference* (a photo) -> **kubakub splatter** (quality `tuned`, Klein connected) -> **kubakub splat flight**
+(motion `ahead`: it flies the grown path). A panorama does not grow.
 
 Along the flight you choose, it looks at the splat frame by frame. At the first frame with enough holes it stops and:
 
@@ -106,9 +108,11 @@ that part is painted again lightly, for detail, and the splats there are split i
 | `paint_steps` (more) | Klein's sampling steps: 4 for the distilled Klein, about 30 for a base model |
 
 Outputs: the grown `splat` (its own flight is the grown path), `painted` (every painted view, to check) and a
-`report` (what each step did, and how well the photo's own view held). A second grow node can go on from the first.
+`report` (what each step did, and how well the photo's own view held). A second splatter can go on from the first:
+connect its `splat` output to the next one's `splat` input, with Klein connected and another motion.
 
-- About 1.5-2 minutes a step on a 12 GB card; an orbit of 40 degrees takes 3-4 steps, about 7-8 minutes.
+- About one minute a step on a 12 GB card (Klein's painting, MoGe and the training); an orbit of 40 degrees takes
+  about 4 steps, about 4 minutes, plus the tuned splat at the start.
 - Klein and the training take turns on the card: Klein is unloaded before each training.
 - Open places (squares, streets, facades) grow best. Close columns and thin things in front (an arcade from inside)
   get torn once the camera goes far around them: keep `how_far` low there.

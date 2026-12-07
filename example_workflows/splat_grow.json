@@ -22,7 +22,7 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "## splat grow: fly further than the photo saw\n\n1. Choose your photo in **Load Image** and press **Run**. **kubakub image to splat** makes a splat from it (quality **tuned**).\n2. **kubakub splat grow** flies the path you choose in **motion** and **how_far**. Wherever the splat has holes, Flux 2 Klein paints them, MoGe gives them depth and new splats fill them, step by step. Where the camera comes much closer than the photo, it paints the blurry part again, sharper.\n3. **kubakub splat flight** (motion **ahead**) flies the grown path and makes the film.\n\n**prompt**: describe the surroundings, what the camera will find: *old plastered houses with slate roofs around an empty cobblestone square*. Not the thing in the middle: it would be painted a second time. Empty = \"the rest of the same place\".\n\n**motion**: orbit = around what is ahead, turn = stands and turns, ahead = walks into the picture, rise = up, looking down.\n**how_far**: 1 = what one photo carries, 2 = twice (an orbit of 40 degrees). More = more steps.\n\nAbout 1.5-2 minutes a grow step on a 12 GB card; the **report** says what each step did, **painted** shows every painted view.\n\nModels: `flux-2-klein-4b-fp8` (or 9B), `qwen_3_4b_fp8_mixed` (type flux2), `flux2-vae`, `moge_3_vitl_fp16`.\n\n**Next:** `splat_to_video.json` lets a video model repaint the flight."
+        "## splatter: fly further than the photo saw\n\n1. Choose your photo in **Load Image** and press **Run**. **kubakub splatter** makes a splat from it (quality **tuned**).\n2. **kubakub splatter** (Klein connected) flies the path you choose in **motion** and **how_far**. Wherever the splat has holes, Flux 2 Klein paints them, MoGe gives them depth and new splats fill them, step by step. Where the camera comes much closer than the photo, it paints the blurry part again, sharper.\n3. **kubakub splat flight** (motion **ahead**) flies the grown path and makes the film.\n\n**prompt**: describe the surroundings, what the camera will find: *old plastered houses with slate roofs around an empty cobblestone square*. Not the thing in the middle: it would be painted a second time. Empty = \"the rest of the same place\".\n\n**motion**: orbit = around what is ahead, turn = stands and turns, ahead = walks into the picture, rise = up, looking down.\n**how_far**: 1 = what one photo carries, 2 = twice (an orbit of 40 degrees). More = more steps.\n\nAbout 1.5-2 minutes a grow step on a 12 GB card; the **report** says what each step did, **painted** shows every painted view.\n\nModels: `flux-2-klein-4b-fp8` (or 9B), `qwen_3_4b_fp8_mixed` (type flux2), `flux2-vae`, `moge_3_vitl_fp16`.\n\n**Next:** `splat_to_video.json` lets a video model repaint the flight."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -219,14 +219,14 @@
     },
     {
       "id": 5,
-      "type": "KUBA_ImageToSplat",
+      "type": "KUBA_Splatter",
       "pos": [
         860,
         0
       ],
       "size": [
-        340,
-        150
+        400,
+        470
       ],
       "flags": {},
       "order": 5,
@@ -235,11 +235,18 @@
         {
           "name": "moge_geometry",
           "type": "MOGE_GEOMETRY",
-          "link": 3
+          "link": 3,
+          "shape": 7
+        },
+        {
+          "name": "splat",
+          "type": "SPLAT",
+          "link": null,
+          "shape": 7
         },
         {
           "name": "detail",
-          "type": "*",
+          "type": "INT",
           "widget": {
             "name": "detail"
           },
@@ -247,7 +254,7 @@
         },
         {
           "name": "behind_edges",
-          "type": "*",
+          "type": "FLOAT",
           "widget": {
             "name": "behind_edges"
           },
@@ -255,9 +262,81 @@
         },
         {
           "name": "quality",
-          "type": "*",
+          "type": "COMBO",
           "widget": {
             "name": "quality"
+          },
+          "link": null
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 5,
+          "shape": 7
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 6,
+          "shape": 7
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 7,
+          "shape": 7
+        },
+        {
+          "name": "moge_model",
+          "type": "MOGE_MODEL",
+          "link": 8,
+          "shape": 7
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": null
+        },
+        {
+          "name": "motion",
+          "type": "COMBO",
+          "widget": {
+            "name": "motion"
+          },
+          "link": null
+        },
+        {
+          "name": "how_far",
+          "type": "FLOAT",
+          "widget": {
+            "name": "how_far"
+          },
+          "link": null
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "name": "max_steps",
+          "type": "INT",
+          "widget": {
+            "name": "max_steps"
+          },
+          "link": null
+        },
+        {
+          "name": "paint_steps",
+          "type": "INT",
+          "widget": {
+            "name": "paint_steps"
           },
           "link": null
         }
@@ -267,22 +346,38 @@
           "name": "splat",
           "type": "SPLAT",
           "links": [
-            4
+            9
+          ]
+        },
+        {
+          "name": "painted",
+          "type": "IMAGE",
+          "links": [
+            13
           ]
         },
         {
           "name": "report",
           "type": "STRING",
-          "links": []
+          "links": [
+            14
+          ]
         }
       ],
       "properties": {
-        "Node name for S&R": "KUBA_ImageToSplat"
+        "Node name for S&R": "KUBA_Splatter"
       },
       "widgets_values": [
         2048,
         10,
-        "tuned"
+        "tuned",
+        "photo of the rest of the same place, its surroundings continued, nothing new standing in it, the same light, sharp, realistic",
+        "orbit left",
+        2.0,
+        0,
+        "fixed",
+        6,
+        4
       ]
     },
     {
@@ -430,131 +525,6 @@
       },
       "widgets_values": [
         "flux2-vae.safetensors"
-      ]
-    },
-    {
-      "id": 9,
-      "type": "KUBA_SplatGrow",
-      "pos": [
-        1240,
-        0
-      ],
-      "size": [
-        400,
-        420
-      ],
-      "flags": {},
-      "order": 9,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "splat",
-          "type": "SPLAT",
-          "link": 4
-        },
-        {
-          "name": "model",
-          "type": "MODEL",
-          "link": 5
-        },
-        {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 6
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": 7
-        },
-        {
-          "name": "moge_model",
-          "type": "MOGE_MODEL",
-          "link": 8
-        },
-        {
-          "name": "prompt",
-          "type": "*",
-          "widget": {
-            "name": "prompt"
-          },
-          "link": null
-        },
-        {
-          "name": "motion",
-          "type": "*",
-          "widget": {
-            "name": "motion"
-          },
-          "link": null
-        },
-        {
-          "name": "how_far",
-          "type": "*",
-          "widget": {
-            "name": "how_far"
-          },
-          "link": null
-        },
-        {
-          "name": "seed",
-          "type": "*",
-          "widget": {
-            "name": "seed"
-          },
-          "link": null
-        },
-        {
-          "name": "max_steps",
-          "type": "*",
-          "widget": {
-            "name": "max_steps"
-          },
-          "link": null
-        },
-        {
-          "name": "paint_steps",
-          "type": "*",
-          "widget": {
-            "name": "paint_steps"
-          },
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "name": "splat",
-          "type": "SPLAT",
-          "links": [
-            9
-          ]
-        },
-        {
-          "name": "painted",
-          "type": "IMAGE",
-          "links": [
-            13
-          ]
-        },
-        {
-          "name": "report",
-          "type": "STRING",
-          "links": [
-            14
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "KUBA_SplatGrow"
-      },
-      "widgets_values": [
-        "photo of the rest of the same place, its surroundings continued, nothing new standing in it, the same light, sharp, realistic",
-        "orbit left",
-        2.0,
-        0,
-        "fixed",
-        6,
-        4
       ]
     },
     {
@@ -953,48 +923,40 @@
       "MOGE_GEOMETRY"
     ],
     [
-      4,
-      5,
-      0,
-      9,
-      0,
-      "SPLAT"
-    ],
-    [
       5,
       6,
       0,
-      9,
-      1,
+      5,
+      5,
       "MODEL"
     ],
     [
       6,
       7,
       0,
-      9,
-      2,
+      5,
+      6,
       "CLIP"
     ],
     [
       7,
       8,
       0,
-      9,
-      3,
+      5,
+      7,
       "VAE"
     ],
     [
       8,
       3,
       0,
-      9,
-      4,
+      5,
+      8,
       "MOGE_MODEL"
     ],
     [
       9,
-      9,
+      5,
       0,
       10,
       0,
@@ -1026,7 +988,7 @@
     ],
     [
       13,
-      9,
+      5,
       1,
       13,
       0,
@@ -1034,7 +996,7 @@
     ],
     [
       14,
-      9,
+      5,
       2,
       14,
       0,

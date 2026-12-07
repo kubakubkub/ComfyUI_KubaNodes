@@ -71,6 +71,7 @@ class KUBA_SplatGrow(io.ComfyNode):
             node_id="KUBA_SplatGrow",
             display_name="kubakub splat grow",
             category="kubakub/3d/scene",
+            is_deprecated=True,                              # kubakub splatter does this; kept for saved workflows
             search_aliases=["grow splat", "extend splat", "outpaint splat", "fill splat holes", "walk into picture",
                             "longer flight", "gaussian splat", "3dgs", "world from one picture"],
             description=("Lets the camera go much further into a splat made from one photo. Along the flight you choose "

@@ -59,6 +59,7 @@ class KUBA_ImageToSplat(io.ComfyNode):
             node_id="KUBA_ImageToSplat",
             display_name="kubakub image to splat",
             category="kubakub/3d/scene",
+            is_deprecated=True,                              # kubakub splatter does this and grows too; kept for saved workflows
             search_aliases=["gaussian splat", "picture to splat", "photo to splat", "panorama to splat", "360", "moge",
                             "depth to splat", "3dgs"],
             description=("Makes a gaussian splat from one picture or one 360 panorama, for kubakub splat flight. Load MoGe "

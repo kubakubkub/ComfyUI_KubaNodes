@@ -44,6 +44,7 @@ _MODULES = [                        # nodes/<menu group>/<module>
     "nodes.scene3d.nodes_splat",
     "nodes.scene3d.nodes_splat_lift",
     "nodes.scene3d.nodes_splat_grow",
+    "nodes.scene3d.nodes_splatter",
     "nodes.scene3d.nodes_pieces",
     "nodes.scene3d.nodes_compensate",
     "nodes.scene3d.nodes_surroundings",
