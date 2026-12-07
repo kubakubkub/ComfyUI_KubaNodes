@@ -17,8 +17,11 @@ import comfy.model_management as mm
 import comfy.utils
 from comfy_api.latest import io
 
+from ...kubakub import shader_render as sr
 from ...kubakub import splat as sp
-from ...kubakub.io_types import SplatType
+from ...kubakub import splat_sound as ss
+from ...kubakub import sound as so
+from ...kubakub.io_types import RegionsType, SoundType, SplatType
 from ...kubakub.sketch import hex_rgb
 from ..shader.nodes_shader import _ram_check
 from ..utils.nodes_compare import free_vram, temp_file
@@ -106,6 +109,18 @@ class KUBA_SplatFlight(io.ComfyNode):
                 io.Image.Input("photo", optional=True,
                                tooltip="With land_on_photo: the photo at full size (the facade picture, e.g. 3840x2160), "
                                        "to land on it sharp. Not connected: the smaller picture the splat was made from."),
+                io.Audio.Input("audio", optional=True,
+                               tooltip="A song the splat hears: its splats pop out towards you, grow and light up with "
+                                       "it. Without regions the depth hears it (far = the bass ... near = the highs). It "
+                                       "goes on to 'audio' (cut to the film)."),
+                SoundType.Input("sound", optional=True,
+                                tooltip="From kubakub sound: the sound and how it is heard (tempo, gain, release), set "
+                                        "once for every node that listens. Connected, it comes before 'audio'."),
+                io.MultiType.Input("regions", types=[RegionsType, io.Mask], optional=True,
+                                   tooltip="With a sound and a splat from kubakub splatter: regions on its photo (kubakub "
+                                           "regions from matrix / masks ..., or a mask) - each group hears its own voice: "
+                                           "the group with the most regions (the windows) the beat, the next ones the "
+                                           "highs, the mids, the bass. Splats outside the regions stay calm."),
             ],
             outputs=[
                 io.Image.Output("images"),
@@ -114,12 +129,14 @@ class KUBA_SplatFlight(io.ComfyNode):
                 io.Float.Output("fps", tooltip="For Create Video, kubakub motion guide and kubakub export video."),
                 io.Load3DCamera.Output("cameras", tooltip="One camera per frame, for ComfyUI's camera nodes."),
                 io.String.Output("report"),
+                io.Audio.Output("audio", tooltip="The sound cut to the film (silence without one)."),
             ],
         )
 
     @classmethod
     def execute(cls, splat=None, views="", seconds=5.0, width=1280, height=720, fov=60.0, ease="smooth", fps=25.0,
-                splat_size=1.0, background="#000000", motion="ahead", land_on_photo="off", photo=None) -> io.NodeOutput:
+                splat_size=1.0, background="#000000", motion="ahead", land_on_photo="off", photo=None, audio=None, sound=None,
+                regions=None) -> io.NodeOutput:
         t0 = time.perf_counter()
         own = None
         if splat is None:
@@ -187,6 +204,33 @@ class KUBA_SplatFlight(io.ComfyNode):
                 notes.append("one view: the camera stands still (add a second one to fly)")
             elif wait > sp.MAX_HOLD * float(seconds):
                 notes.append(f"the holds ({wait:g} s) are too long for {float(seconds):g} s: they were made shorter (raise 'seconds')")
+        wave, hz, mono, heard = so.take_wave(sound, audio)
+        per = None
+        if mono is not None:
+            per, lines = sr.frame_sound(mono, hz, heard, float(fps), n)
+            from ...kubakub import pointcloud as pc
+            per["bands"] = pc.spectrum(mono, hz, float(fps), n)
+            notes.append("sound: " + "; ".join(lines))
+        elif regions is not None:
+            notes.append("regions: not used without a sound (connect audio or kubakub sound)")
+        plan = sp._json(views)
+        plan = plan if isinstance(plan, dict) else {}
+        amounts = ss.amounts_of(plan.get("sound"))
+        voice = None
+        if per is not None and regions is not None:
+            info0 = getattr(splat, "kubakub_photo", None)
+            if info0 is None:
+                notes.append("regions: not used - they lie on a photo, and this splat was not made from one by kubakub "
+                             "splatter (the depth hears the song instead)")
+            else:
+                from ..motion.nodes_pointcloud import regions_of
+                labels, groups = regions_of(regions, notes)
+                voices = ss.voices_of(groups, plan.get("voices"))
+                region = ss.region_of_splats(g["xyz"].numpy(), info0["K"], np.asarray(labels))
+                voice = torch.from_numpy(ss.voice_of_splats(region, groups, voices))
+                heard_by = {v: int((voice == ss.VOICES.index(v)).sum()) for v in ss.VOICES[1:]}
+                notes.append("regions hear: " + ", ".join(f"{gname} = {v}" for gname, v in voices.items())
+                             + " (" + ", ".join(f"{k} {c:,} splats" for k, c in heard_by.items() if c) + ")")
         _ram_check("kubakub splat flight", n, W, H, 32)      # images + depth + alpha + the distances, float32
         dev = mm.get_torch_device()
         need = sum(v.numel() * 4 for v in g.values()) + len(g["xyz"]) * 400 + sp.FRAGMENTS * 160 + W * H * 40
@@ -199,8 +243,16 @@ class KUBA_SplatFlight(io.ComfyNode):
         gd = None
         try:
             gd = {k: v.to(dev) for k, v in g.items()}
+            if per is not None:
+                vdev = voice.to(dev) if voice is not None else None
+                dshare = ss.depth_share(gd["xyz"]) if voice is None else None
+                listens = (vdev > 0).float() if vdev is not None else None
             for f, cam in enumerate(cams):
-                im, cov, dep = sp.render(gd, cam, W, H, float(fov), near, bg, float(splat_size),
+                gf = gd
+                if per is not None:
+                    sn = {k: (per[k][f] if k != "bands" else list(per["bands"][f])) for k in ("level", "low", "mid", "high", "beat", "bands")}
+                    gf = ss.apply(gd, ss.energy(sn, vdev, dshare), amounts, float(sn["high"]), float(f % 97), listens)
+                im, cov, dep = sp.render(gf, cam, W, H, float(fov), near, bg, float(splat_size),
                                          mm.throw_exception_if_processing_interrupted, level)
                 out[f].copy_(im)
                 alpha[f].copy_(cov)
@@ -231,6 +283,7 @@ class KUBA_SplatFlight(io.ComfyNode):
                             f"{took:.1f} s ({took / n:.2f} s a frame)", *notes])
         log.info("[KUBA splat flight] %s", report.replace("\n", " | "))
         return io.NodeOutput(out, depth, alpha, float(fps), [sp.camera_info(c, fov, level, W / H) for c in cams], report,
+                             so.sound_out(wave, hz, n / float(fps)),
                              ui={"kubakub_splat": [meta]})
 
 

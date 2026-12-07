@@ -382,5 +382,43 @@ check("land weights: off = none; short flights fade within a fifth", not sp.land
 check("photo fov: over the shorter side", abs(sp.photo_fov((0.5, 0.5, 0.5, 0.5), 100, 100) - 90) < 1e-6
       and abs(sp.photo_fov((0.5, 0.8, 0.5, 0.5), 160, 100) - math.degrees(2 * math.atan(0.5 / 0.8))) < 1e-6)
 
+# ---- the splat hears the song: voices per region group, energy per splat, pop / grow / glow
+_ss_spec = importlib.util.spec_from_file_location("kk_splat_sound", os.path.join(ROOT, "kubakub", "splat_sound.py"))
+ss = importlib.util.module_from_spec(_ss_spec)
+_ss_spec.loader.exec_module(ss)
+grp = {"windows": list(range(1, 21)), "piers": [21, 22, 23], "cornice": [24], "door": [25], "roof": [26]}
+vo = ss.voices_of(grp)
+check("sound voices: the group with the most regions takes the beat, then highs, mids, bass, the rest off",
+      [vo[k] for k in ("windows", "piers")] == ["beat", "high"] and sorted([vo["cornice"], vo["door"], vo["roof"]]) == ["bass", "mid", "off"], f"{vo}")
+vo2 = ss.voices_of(grp, {"windows": "bass", "piers": "nonsense"})
+check("sound voices: a chosen voice wins, a broken one is ignored", vo2["windows"] == "bass" and vo2["piers"] == "high")
+lab = np.zeros((10, 20), np.int64)
+lab[:, 10:] = 1                                       # the right half is region 1
+pts = np.array([[-0.5, 0.0, 2.0], [0.5, 0.0, 2.0], [0.0, 0.0, -1.0], [9.0, 0.0, 1.0]])
+reg = ss.region_of_splats(pts, (0.5, 0.5, 0.5, 0.5), lab)
+check("sound regions: a splat belongs to the region its centre is seen in from the photo; behind or outside = -1",
+      reg.tolist() == [0, 1, -1, -1], f"{reg.tolist()}")
+voi = ss.voice_of_splats(np.array([1, 21, 0, -1, 26]), grp, vo)
+check("sound regions: region ids -> voices, outside and unlisted = off",
+      [ss.VOICES[i] for i in voi] == ["beat", "high", "off", "off", vo["roof"]], f"{[ss.VOICES[i] for i in voi]}")
+sn = {"level": 0.5, "low": 0.9, "mid": 0.2, "high": 0.1, "beat": 0.8, "bands": [1.0, 0, 0, 0, 0, 0, 0, 0.3]}
+e_v = ss.energy(sn, voice=torch.tensor([0, 1, 4]))
+e_d = ss.energy(sn, depth=torch.tensor([1.0, 0.0]))
+check("sound energy: off = 0, beat = beat squared, bass = low; by depth far = the lowest band, near = the highest",
+      torch.allclose(e_v, torch.tensor([0.0, 0.64, 0.9])) and torch.allclose(e_d, torch.tensor([1.0, 0.3])), f"{e_v.tolist()} {e_d.tolist()}")
+gs = {"xyz": torch.tensor([[0.0, 0.0, 2.0], [1.0, 0.0, 2.0]]), "scale": torch.full((2, 3), 0.1),
+      "rot": torch.tensor([[1.0, 0, 0, 0]] * 2), "opacity": torch.ones(2), "sh": torch.zeros(2, 1, 3)}
+am = ss.amounts_of({"burst": 1.0, "size": 1.0, "glow": 1.0, "sparkle": 0.0, "junk": 5})
+ga = ss.apply(gs, torch.tensor([1.0, 0.0]), am, 0.0, 1.0)
+check("sound apply: the loud splat comes towards the viewer, grows, lights up; the quiet one stays",
+      ga["xyz"][0, 2] < 2.0 and ga["scale"][0, 0] > 0.1 and ga["sh"][0, 0, 0] > 0 and torch.equal(ga["xyz"][1], gs["xyz"][1])
+      and torch.equal(ga["sh"][1], gs["sh"][1]) and torch.equal(gs["sh"], torch.zeros(2, 1, 3)), f"{ga['xyz'][0].tolist()}")
+gsp = ss.apply(gs, torch.zeros(2), ss.amounts_of({"sparkle": 1.0, "glow": 0, "burst": 0, "size": 0}), 1.0, 3.0, torch.tensor([0.0, 0.0]))
+check("sound apply: splats that do not listen never sparkle", torch.equal(gsp["sh"], gs["sh"]))
+check("sound amounts: missing / broken = default, clamped", ss.amounts_of(None) == ss.AMOUNTS
+      and ss.amounts_of({"burst": 99, "glow": "x"})["burst"] == 2.0 and ss.amounts_of({"glow": "x"})["glow"] == ss.AMOUNTS["glow"])
+dsh = ss.depth_share(torch.tensor([[0.0, 0, 1], [0, 0, 5], [0, 0, 9]]))
+check("sound depth: near 0 ... far 1", float(dsh[0]) < 0.05 and float(dsh[-1]) > 0.95, f"{dsh.tolist()}")
+
 print("FAILED: " + ", ".join(FAILED) if FAILED else "all splat tests passed")
 sys.exit(1 if FAILED else 0)

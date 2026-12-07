@@ -203,6 +203,8 @@ that change with the direction.
 | `motion` | the node's own flight when no view is saved: `ahead` slowly forwards, `wiggle` a small step to each side and back, `turn left` / `turn right` stands and turns, `orbit left` / `orbit right` goes around what is ahead, `rise` goes up and looks down at it. Saved views or a recording are flown instead (the report says so) |
 | `land_on_photo` | a splat from **kubakub splatter** made from a photo: the film starts (`start`), ends (`end`) or starts and ends (`start and end`) exactly on that photo, see below |
 | `photo` | with `land_on_photo`: the photo at full size, to land on it sharp; not connected, the smaller picture the splat was made from |
+| `audio`, `sound` | a song the splat hears, see below |
+| `regions` | with a sound: regions on the photo, each group with its own voice, see below |
 
 ### Land on the photo: the wall opens
 
@@ -227,6 +229,20 @@ around, with a grown splat) and comes back to land on it again.
 | `fps` | for *Create Video* |
 | `cameras` | one camera per frame, for ComfyUI's camera nodes; `fov` over the shorter side (as Render Splat reads it) and `aspect` |
 | `report` | how many splats and frames, how long it took, and what to look at |
+| `audio` | the sound cut to the film, for *Create Video* (silence without one) |
+
+## The splat hears the song
+
+Connect a song to `audio` (or **kubakub sound** to `sound`, as for the pointclouder and the shader): with every frame
+the splats pop out towards you, grow and light up with it, and the highs make a few of them sparkle.
+
+- **Without regions** the depth hears the song, as in the pointclouder: far = the bass ... near = the highs.
+- **With regions** (`regions`: any kubakub regions node, for example regions from matrix or masks from After Effects,
+  or a mask): they lie on the photo of a splat from **kubakub splatter**, and every group of regions hears its own
+  voice. The group with the most regions (the windows) takes the beat, the next ones the highs, the mids and the bass;
+  the splats outside every region stay calm. The report says which group hears what.
+- Grown parts of a splat lie outside the photo, so they stay calm with regions.
+- The live view on the node does not play it yet; the render does.
 
 ## How it draws
 

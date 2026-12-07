@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.argv = sys.argv[:1] + ["--cpu"]
 import _pack  # noqa: E402,F401
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(HERE))))     # ComfyUI first (its nodes, comfy_api)
 from kubakub import splat as sp  # noqa: E402
 from kubakub import splat_grow as sg  # noqa: E402
 from kubakub import splat_lift as sl  # noqa: E402
@@ -334,9 +335,11 @@ del ph.db
 
 # ---- the node
 try:
-    from nodes.scene3d import nodes_splat_grow as ng  # noqa: E402
+    from kubapack.nodes.scene3d import nodes_splat_grow as ng  # noqa: E402
+    from kubapack.nodes.scene3d import nodes_splatter as nsp  # noqa: E402
     from comfy_api.latest import Types  # noqa: E402
-except ImportError:
+except ImportError as e:
+    print(f"     (the node: {e})")
     ng = None
 if ng:
     plain = Types.SPLAT(tuned["xyz"][None], tuned["scale"][None], tuned["rot"][None], tuned["opacity"][None, :, None], tuned["sh"][None])
@@ -345,6 +348,49 @@ if ng:
         check("node: a splat without a photo says so", False)
     except ValueError as e:
         check("node: a splat without a photo says so", "from a photo" in str(e))
+    sp_out = nsp.KUBA_Splatter.execute(detail=256)
+    check("splatter: nothing connected = the sample, not grown, and it says so", "not grown" in sp_out.args[2]
+          and int(sp_out.args[0].positions.shape[1]) > 1000 and tuple(sp_out.args[1].shape[-1:]) == (3,), sp_out.args[2].splitlines()[0])
+    try:
+        nsp.KUBA_Splatter.execute(detail=256, model=object())
+        check("splatter: half of Klein connected = an error that names what is missing", False)
+    except ValueError as e:
+        check("splatter: half of Klein connected = an error that names what is missing", "clip, vae, moge_model" in str(e))
+    try:
+        nsp.KUBA_Splatter.execute(detail=256, model=object(), clip=object(), vae=object(), moge_model=object())
+        check("splatter: the sample (a panorama) cannot grow, and says so", False)
+    except ValueError as e:
+        check("splatter: the sample (a panorama) cannot grow, and says so", "only a splat made from a photo can grow" in str(e))
+    # ---- splat flight hears a song: the regions on the photo pulse with it, the rest stays calm
+    from kubapack.nodes.scene3d import nodes_splat as nfl  # noqa: E402
+    xs_, ys_ = np.meshgrid(np.linspace(-1, 1, 80), np.linspace(-0.6, 0.6, 50))
+    wall = np.stack([xs_.ravel(), ys_.ravel(), np.full(xs_.size, 2.0)], 1).astype(np.float32)
+    nw = len(wall)
+    shw = torch.zeros(nw, 1, 3)
+    shw[:, 0] = (torch.tensor([0.3, 0.3, 0.35]) - 0.5) / sp.C0
+    ws = Types.SPLAT(torch.from_numpy(wall)[None], torch.full((1, nw, 3), 0.02), torch.tensor([[1.0, 0, 0, 0]]).repeat(nw, 1)[None],
+                     torch.full((1, nw, 1), 0.95), shw[None])
+    ws.kubakub_photo = {"rgb": np.full((120, 200, 3), 0.3, np.float32), "K": (0.5, 0.5 * 200 / 120, 0.5, 0.5), "middle": 2.0,
+                        "n_front": nw, "far": 10.0}
+    ws.kubakub_views = [{"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}]
+    ws.kubakub_scale = 12.0
+    hz_ = 22050
+    tt_ = np.arange(int(hz_ * 2.0)) / hz_
+    kick = (np.sin(2 * math.pi * 60 * tt_) * np.exp(-((tt_ % 0.5) * 18))).astype(np.float32)
+    song = {"waveform": torch.from_numpy(kick)[None, None], "sample_rate": hz_}
+    left = torch.zeros(1, 120, 200)
+    left[0, :, :100] = 1
+    loud = nfl.KUBA_SplatFlight.execute(ws, "", 2.0, 160, 96, 60.0, "linear", 10.0, 1.0, "#000000", "wiggle", "off", None, song, None, left)
+    calm = nfl.KUBA_SplatFlight.execute(ws, "", 2.0, 160, 96, 60.0, "linear", 10.0, 1.0, "#000000", "wiggle", "off")
+    lum_l = loud.args[0][:, :, :80].mean(dim=(1, 2, 3))
+    lum_r = loud.args[0][:, :, 96:].mean(dim=(1, 2, 3))      # away from the border (growing splats reach over it)
+    lum_c = calm.args[0].mean(dim=(1, 2, 3))
+    check("flight + sound: the region pulses with the kicks, outside it stays as without sound",
+          float(lum_l.max() - lum_l.min()) > 0.003 and float((lum_r - calm.args[0][:, :, 96:].mean(dim=(1, 2, 3))).abs().max()) < 1e-4
+          and float(lum_c.max() - lum_c.min()) < 0.002 and "regions hear: mask = beat" in loud.args[5],
+          f"region {float(lum_l.min()):.3f}..{float(lum_l.max()):.3f}; right off by {float((lum_r - calm.args[0][:, :, 96:].mean(dim=(1, 2, 3))).abs().max()):.5f}; calm {float(lum_c.max() - lum_c.min()):.5f}; {loud.args[5].splitlines()[-1]}")
+    check("flight + sound: the song goes out cut to the film; without one, silence of its length",
+          loud.args[6]["waveform"].shape[-1] == 2 * hz_ and calm.args[6]["waveform"].shape[-1] == 2 * 44100)
 else:
     print("skip the node: the pack is not inside ComfyUI")
 
