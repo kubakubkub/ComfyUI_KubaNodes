@@ -5,6 +5,7 @@ import math
 import os
 import sys
 
+import cv2
 import numpy as np
 import torch
 
@@ -285,6 +286,19 @@ e_after = float(np.abs(np.log(zl / tf_z))[on_floor].mean()) if on_floor.any() el
 check("ground lock: a painted floor at another slope is laid back onto the photo's", on_floor.mean() > 0.02 and part > 0.02
       and e_after < 0.3 * e_before, f"floor {on_floor.mean() * 100:.0f} % of the view, locked {part * 100:.0f} %, "
       f"depth error {e_before:.3f} -> {e_after:.3f}")
+half_cam = {"p": [0.0, 0.0, 0.0], "yaw": 35.0, "pitch": -25.0}     # half in the photo: its floor next to the painted one
+_, hh_, _, _, _ = sg.holes(tuned, n1, ph, half_cam, dev)
+_, th_z = truth(half_cam, ph.vw, ph.vh, ph.vfov)
+Rh, eh = sg._camera(half_cam)
+hp = (np.stack([xf, yf, np.ones_like(xf)], -1) * th_z[..., None]) @ Rh + eh
+fl_h = np.abs(hp[..., 1] - 1.5) < 0.02
+off_z = np.where(hh_, th_z * np.exp(0.25 * yy_f), th_z * math.exp(0.05)).astype(np.float32)   # the splat's floor 5 % off
+zo, _ = sg.lock_ground(off_z, np.ones(th_z.shape, bool), hh_, half_cam, ph)
+rim = hh_ & fl_h & (cv2.dilate((~hh_).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0)
+inner = hh_ & fl_h & (cv2.erode(hh_.astype(np.uint8), np.ones((61, 61), np.uint8)) > 0)
+step = float(np.abs(np.log(zo / th_z) - 0.05)[rim].mean()) if rim.any() else 1.0
+check("ground lock: the painted floor meets the splat's own floor without a step", rim.sum() > 50 and step < 0.01,
+      f"{int((fl_h & ~hh_).sum())} px of its own floor; at the border {step:.4f} off the splat's floor; inside {float(np.log(zo / th_z)[inner].mean()) if inner.any() else 0:+.3f} (plane 0, splat +0.05)")
 wall = hf & ~on_floor & (np.abs(fp[..., 1] - 1.5) > 0.3)
 check("ground lock: what stands on it stays", float(np.abs(np.log(zl / tilted))[wall].mean()) < 0.02 if wall.any() else True,
       f"wall change {float(np.abs(np.log(zl / tilted))[wall].mean()) if wall.any() else 0:.4f}")

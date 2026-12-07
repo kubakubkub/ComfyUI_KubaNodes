@@ -316,8 +316,9 @@ def ground_plane(photo):
 
 def lock_ground(z, okm, hole, cam, photo):
     """The painted ground in the holes laid onto the photo's ground plane (a depth model guesses the slope of a ground
-    it sees on its own a few degrees off: the grown ground would rise or sink away from the photo's).
-    -> (depth, the part of the view locked)."""
+    it sees on its own a few degrees off: the grown ground would rise or sink away from the photo's). Where the splat's
+    ground already lies a little off the plane, that offset goes on into the holes (smooth, exact at their border):
+    no step where the painted ground meets it. -> (depth, the part of the view locked)."""
     pl = ground_plane(photo)
     if pl is None or not hole.any():
         return z, 0.0
@@ -336,13 +337,16 @@ def lock_ground(z, okm, hole, cam, photo):
     nw = np.where((nc * P).sum(-1) > 0, -nw, nw)                        # facing the camera, measured against up
     lz = np.log(np.maximum(z, 1e-9))
     lt = np.log(np.maximum(t, 1e-9))
-    ground = hole & okm & (den < 0) & (t > 0) & (nw > math.cos(math.radians(LOCK_TILT))) & (np.abs(lz - lt) < LOCK_FAR)
-    ground = cv2.morphologyEx(ground.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+    flat = okm & (den < 0) & (t > 0) & (nw > math.cos(math.radians(LOCK_TILT))) & (np.abs(lz - lt) < LOCK_FAR)
+    flat = cv2.morphologyEx(flat.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+    ground = flat & hole
     if ground.mean() < 0.002:
         return z, 0.0
+    known = cv2.erode((flat & ~hole).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0     # the splat's own ground
+    off = harmonic(np.where(known, lz - lt, 0).astype(np.float32), known) if known.sum() > 100 else 0.0
     wt = cv2.GaussianBlur(ground.astype(np.float32), (0, 0), 3.0)
     wt = np.where(hole & (den < 0) & (t > 0), wt, 0.0)                   # outside the holes the splat's own depth stays
-    return np.exp(lz + wt * (lt - lz)).astype(np.float32), float(ground.mean())
+    return np.exp(lz + wt * (lt + off - lz)).astype(np.float32), float(ground.mean())
 
 
 def _camera(cam):
@@ -351,6 +355,10 @@ def _camera(cam):
         return np.asarray(cam["R"], np.float64), np.asarray(cam["eye"], np.float64)
     pos, right, up, fwd = sp.pose(cam, (0.0, 0.0))
     return np.stack([sp.flip(right), sp.flip(-up), sp.flip(fwd)]), sp.flip(pos)     # rows: the camera's axes in the splat's frame
+
+
+EDGE_PX = 4            # new splats this close to the photo frame's edge (photo pixels) are kept at the photo's depth ...
+EDGE_FRONT = 0.8       # ... unless this much closer to the camera than the photo there
 
 
 def new_splats(fill, z_new, okm, hole, cam, photo):
@@ -386,13 +394,18 @@ def new_splats(fill, z_new, okm, hole, cam, photo):
     zq = xw[:, 2]
     uq = (K[0] * xw[:, 0] / np.maximum(zq, 1e-9) + K[2]) * photo.w
     vq = (K[1] * xw[:, 1] / np.maximum(zq, 1e-9) + K[3]) * photo.h
-    # inside the photo: with its size (3 sigma) - a large splat next to the photo camera would cover the photo
+    # inside the photo: only behind what it shows. Next to the photo camera: never (it would cover the photo). On the
+    # frame's edge, with its size (3 sigma) reaching in: unless clearly in front of the photo (no gap at the edge)
     sel_all = np.flatnonzero(keep)
     r3 = 3 * scale[sel_all].max(1)
     rp = r3 * K[1] * photo.h / np.maximum(zq, 1e-9)
-    inside = (zq > -r3) & ((zq <= r3) | ((uq > -rp) & (uq < photo.w + rp) & (vq > -rp) & (vq < photo.h + rp)))
+    m = EDGE_PX
+    inside = (zq > r3) & (uq >= m) & (uq < photo.w - m) & (vq >= m) & (vq < photo.h - m)
+    at_cam = (zq > -r3) & (zq <= r3)
+    edge = (zq > r3) & ~inside & (uq > -rp) & (uq < photo.w + rp) & (vq > -rp) & (vq < photo.h + rp)
     zp = cv2.erode(np.where(photo.ok, photo.z, np.inf).astype(np.float32), np.ones((5, 5), np.uint8))
-    hidden = ~inside | (zq > zp[np.clip(vq, 0, photo.h - 1).astype(int), np.clip(uq, 0, photo.w - 1).astype(int)] * 1.05)
+    zpp = zp[np.clip(vq, 0, photo.h - 1).astype(int), np.clip(uq, 0, photo.w - 1).astype(int)]
+    hidden = ~(inside | at_cam | edge) | (inside & (zq > zpp * 1.05)) | (edge & (zq > zpp * EDGE_FRONT))
     sel = sel_all[hidden]
     return sp.packed(xw[hidden].astype(np.float32), scale[sel], qw[hidden].astype(np.float32), st.OPACITY, col[sel])
 
