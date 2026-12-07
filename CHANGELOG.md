@@ -15,6 +15,9 @@ New:
   *level the floor* sets a tilted scan straight and keeps its colours. Works with ComfyUI's own splats (*Get Splat*
   and others). With nothing connected it shows a sample room. Example `splat_flight.json`, described in
   [docs/splat.md](docs/splat.md). Tests in `test_splat.py`.
+  **land_on_photo**: with a splat made from a facade photo, the film starts and / or ends exactly on that photo (its
+  lens, its proportions, the photo itself fading in), so a projected film lands on the real building: the wall opens
+  into depth and closes again.
 - **kubakub splatter:** one 360 panorama or one photo, with the depth of ComfyUI's MoGe nodes, becomes a gaussian
   splat for splat flight; the flight starts where the picture was taken. A second layer behind the edges closes the gaps
   when the camera moves. For small moves near that place: it does not make up the next room. The sky does not count for the size of the

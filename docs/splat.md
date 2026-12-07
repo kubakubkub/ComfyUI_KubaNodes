@@ -201,6 +201,21 @@ that change with the direction.
 | `splat_size` (more settings) | larger closes small holes, smaller is crisper; 1 = as it is |
 | `background` (more settings) | what shows where the splat has nothing |
 | `motion` | the node's own flight when no view is saved: `ahead` slowly forwards, `wiggle` a small step to each side and back, `turn left` / `turn right` stands and turns, `orbit left` / `orbit right` goes around what is ahead, `rise` goes up and looks down at it. Saved views or a recording are flown instead (the report says so) |
+| `land_on_photo` | a splat from **kubakub splatter** made from a photo: the film starts (`start`), ends (`end`) or starts and ends (`start and end`) exactly on that photo, see below |
+| `photo` | with `land_on_photo`: the photo at full size, to land on it sharp; not connected, the smaller picture the splat was made from |
+
+### Land on the photo: the wall opens
+
+For projection mapping: made from a photo of the facade, the film can start and end exactly on that photo. Projected
+onto the building, the first frame lies on the real facade; then the wall opens into depth, the camera flies in (or
+around, with a grown splat) and comes back to land on it again.
+
+- The camera takes the photo's lens and the film its proportions (`height` follows `width`); `fov` is not used.
+- Over half a second at each landing the photo itself fades in (or out), so the landing frame is the photo,
+  pixel for pixel. Connect the facade picture at full size (for example 3840x2160) to `photo` for a sharp landing.
+- It works with the node's own flight and with saved views (the photo's place is added in front when the first view
+  is somewhere else); not with a recording. The live view on the node shows the flight without the landing.
+- `end` flies the views backwards, so it arrives on the photo; `start and end` flies out and the same way back.
 
 ## Outputs
 

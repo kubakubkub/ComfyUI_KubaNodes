@@ -236,6 +236,51 @@ def own_views(first, size):
     return ahead(first, 0.5 * size)
 
 
+LANDS = ("off", "start", "end", "start and end")
+LAND_SECONDS = 0.5                                  # the photo itself fades into (out of) the flight over this long
+HOME = {"p": [0.0, 0.0, 0.0], "yaw": 0.0, "pitch": 0.0}   # where a splat from a photo was taken (splatter)
+
+
+def _at_home(v):
+    return max(abs(c) for c in v["p"]) < 1e-9 and abs(v["yaw"]) < 1e-6 and abs(v["pitch"]) < 1e-6
+
+
+def landed(views, land):
+    """The views of a flight that starts and / or ends exactly where the photo was taken (HOME): start = from the
+    photo out along the views; end = the same way back, arriving at the photo; start and end = out and back again."""
+    if land == "off" or not views:
+        return list(views)
+    out = [dict(v) for v in views]
+    if not _at_home(out[0]):
+        out.insert(0, dict(HOME))
+    if land == "end":
+        out = out[::-1]
+    elif land == "start and end":
+        out = out + [dict(v) for v in out[-2::-1]]
+    return out
+
+
+def land_weights(n, fps, land):
+    """How much of the photo itself is shown in each of n frames: 1 on the frame that lands on it, easing to 0
+    within LAND_SECONDS (at most a fifth of the flight)."""
+    w = np.zeros(n, np.float32)
+    if land == "off" or n < 2:
+        return w
+    k = max(1, min(int(round(LAND_SECONDS * float(fps))), n // 5))
+    ramp = np.clip(1 - np.arange(n) / k, 0, 1)
+    ramp = ramp * ramp * (3 - 2 * ramp)
+    if land in ("start", "start and end"):
+        w = np.maximum(w, ramp)
+    if land in ("end", "start and end"):
+        w = np.maximum(w, ramp[::-1])
+    return w.astype(np.float32)
+
+
+def photo_fov(K, w, h):
+    """A photo's field of view over its shorter side, in degrees (splat flight's fov); K = fx/w, fy/h, cx/w, cy/h."""
+    return math.degrees(2 * math.atan(0.5 / (K[1] if h <= w else K[0])))
+
+
 MOTIONS = ("ahead", "wiggle", "turn left", "turn right", "orbit left", "orbit right", "rise")
 
 

@@ -360,5 +360,27 @@ if node:
 else:
     print("skip the live view's path (node is not installed)")
 
+# ---- land on the photo: the flight starts / ends exactly where the photo was taken, the photo fades in there
+out_views = sp.motion_views([dict(sp.HOME)], "orbit left", 2.0)
+for land in sp.LANDS:
+    lv = sp.landed(out_views, land)
+    first_home, last_home = sp._at_home(lv[0]), sp._at_home(lv[-1])
+    want = {"off": (True, False), "start": (True, False), "end": (False, True), "start and end": (True, True)}[land]
+    check(f"land {land}: starts / ends on the photo as asked", (first_home, last_home) == want, f"{len(lv)} views")
+away = [{"p": [1.0, 0.0, 0.0], "yaw": 10.0, "pitch": 0.0}, {"p": [2.0, 0.0, 0.0], "yaw": 20.0, "pitch": 0.0}]
+check("land: views that do not start at the photo get it in front", sp._at_home(sp.landed(away, "start")[0])
+      and len(sp.landed(away, "start")) == 3)
+cams_land = sp.path(sp.landed(out_views, "start and end"), 50, "smooth", 2.0, 5.0)
+check("land start and end: the first and the last frame are the photo's camera",
+      all(max(abs(a - b) for a, b in zip(c["p"], [0, 0, 0])) < 1e-6 and abs(c["yaw"]) < 1e-6 for c in (cams_land[0], cams_land[-1]))
+      and max(abs(c["yaw"]) for c in cams_land) > 5)
+wts = sp.land_weights(125, 25, "start and end")
+check("land weights: the photo itself on the landing frames, fading within half a second", wts[0] == 1 and wts[-1] == 1
+      and wts[13] == 0 and wts[62] == 0 and 0 < wts[5] < 1, f"{np.round(wts[:14], 2)}")
+check("land weights: off = none; short flights fade within a fifth", not sp.land_weights(50, 25, "off").any()
+      and (sp.land_weights(10, 25, "start") > 0).sum() == 2)
+check("photo fov: over the shorter side", abs(sp.photo_fov((0.5, 0.5, 0.5, 0.5), 100, 100) - 90) < 1e-6
+      and abs(sp.photo_fov((0.5, 0.8, 0.5, 0.5), 160, 100) - math.degrees(2 * math.atan(0.5 / 0.8))) < 1e-6)
+
 print("FAILED: " + ", ".join(FAILED) if FAILED else "all splat tests passed")
 sys.exit(1 if FAILED else 0)

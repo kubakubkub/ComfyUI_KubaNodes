@@ -10,6 +10,7 @@ import hashlib
 import logging
 import time
 
+import numpy as np
 import torch
 
 import comfy.model_management as mm
@@ -96,6 +97,15 @@ class KUBA_SplatFlight(io.ComfyNode):
                                        "small step to each side; turn left / right = stands and turns; orbit left / right = "
                                        "around what is ahead; rise = up, looking down at it. Saved views or a recording "
                                        "are flown instead."),
+                io.Combo.Input("land_on_photo", options=list(sp.LANDS), default="off",
+                               tooltip="A splat from kubakub splatter made from a photo (a facade): the film starts and / or "
+                                       "ends exactly on that photo - with its lens and its proportions, the photo itself "
+                                       "fading in on the last half second. start = the wall opens; end = the flight "
+                                       "arrives on it; start and end = out and back. Projected on the building, the film "
+                                       "lands on the real facade."),
+                io.Image.Input("photo", optional=True,
+                               tooltip="With land_on_photo: the photo at full size (the facade picture, e.g. 3840x2160), "
+                                       "to land on it sharp. Not connected: the smaller picture the splat was made from."),
             ],
             outputs=[
                 io.Image.Output("images"),
@@ -109,7 +119,7 @@ class KUBA_SplatFlight(io.ComfyNode):
 
     @classmethod
     def execute(cls, splat=None, views="", seconds=5.0, width=1280, height=720, fov=60.0, ease="smooth", fps=25.0,
-                splat_size=1.0, background="#000000", motion="ahead") -> io.NodeOutput:
+                splat_size=1.0, background="#000000", motion="ahead", land_on_photo="off", photo=None) -> io.NodeOutput:
         t0 = time.perf_counter()
         own = None
         if splat is None:
@@ -137,6 +147,31 @@ class KUBA_SplatFlight(io.ComfyNode):
             notes.append(f"level: turned by {level[0]:g} and {level[1]:g} degrees")
         saved, rec = sp.views_of(views), sp.recording_of(views)
         n = max(1, int(round(float(seconds) * float(fps))))
+        land, info, W, H = land_on_photo, getattr(splat, "kubakub_photo", None), int(width), int(height)
+        if land != "off" and info is None:
+            notes.append("land_on_photo: not used - the splat was not made from a photo by kubakub splatter")
+            land = "off"
+        elif land != "off" and rec:
+            notes.append("land_on_photo: not used with a recording (it lands with saved views or the node's own flight)")
+            land = "off"
+        if photo is not None and land == "off":
+            notes.append("photo: not used (it is for land_on_photo)")
+        if land != "off":
+            pic = photo[0, ..., :3].float().cpu().numpy() if photo is not None else info["rgb"]
+            ph, pw = pic.shape[:2]
+            fov = sp.photo_fov(info["K"], *info["rgb"].shape[1::-1])
+            if abs(W / H - pw / ph) > 0.005:
+                H = max(64, int(round(W * ph / pw / 8)) * 8)
+                notes.append(f"land_on_photo: {W}x{H}, the photo's proportions")
+            if any(level):
+                notes.append("land_on_photo: the splat is levelled on the node, so the photo's camera is turned too - "
+                             "it will not land exactly")
+            if saved:
+                saved = sp.landed(saved, land)
+            else:
+                own = sp.landed(own, land)
+                meta["views"] = sp.landed(meta["views"], land)
+            notes.append(f"lands on the photo ({land}), lens {fov:.1f} degrees")
         if (rec or saved) and motion != "ahead":
             notes.append(f"motion {motion}: not used, your {'recording' if rec else 'views'} are flown")
         if rec:
@@ -152,7 +187,6 @@ class KUBA_SplatFlight(io.ComfyNode):
                 notes.append("one view: the camera stands still (add a second one to fly)")
             elif wait > sp.MAX_HOLD * float(seconds):
                 notes.append(f"the holds ({wait:g} s) are too long for {float(seconds):g} s: they were made shorter (raise 'seconds')")
-        W, H = int(width), int(height)
         _ram_check("kubakub splat flight", n, W, H, 32)      # images + depth + alpha + the distances, float32
         dev = mm.get_torch_device()
         need = sum(v.numel() * 4 for v in g.values()) + len(g["xyz"]) * 400 + sp.FRAGMENTS * 160 + W * H * 40
@@ -175,6 +209,14 @@ class KUBA_SplatFlight(io.ComfyNode):
         finally:
             del gd
             free_vram()
+        if land != "off":                                    # the photo itself on the frames that land on it
+            import cv2
+            wts = sp.land_weights(n, fps, land)
+            pic_t = torch.from_numpy(cv2.resize(np.ascontiguousarray(pic, np.float32), (W, H), interpolation=cv2.INTER_AREA
+                                                if pw > W else cv2.INTER_CUBIC).clip(0, 1))
+            for f in np.flatnonzero(wts > 0):
+                out[f].lerp_(pic_t, float(wts[f]))
+                alpha[f].clamp_(min=float(wts[f]))
         for f in range(0, n):                                # holes say where a fill is needed
             if float((alpha[f] > 0.5).float().mean()) < 0.02:
                 notes.append(f"frame {f + 1} sees almost nothing (under 2 %): move the view before or after it")
