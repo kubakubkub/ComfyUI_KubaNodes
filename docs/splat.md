@@ -86,9 +86,12 @@ Along the flight you choose, it looks at the splat frame by frame. At the first 
 1. renders the splat from there, a film frame wide and a little wider than the flight sees;
 2. Klein paints the holes (4 steps), its colours are matched to the splat's;
 3. MoGe gives the painted view a depth, tied smoothly to the depth the splat already has there (no step at the edge);
+   painted ground is laid onto the photo's own ground, so it does not rise or sink away from it;
 4. new splats fill only the holes; long smears behind edges are squashed and the guessed layer behind edges goes
    where the painted view shows what is really there;
 5. the photo and every painted view are trained together. What the photo shows clearly stays the photo's.
+   If the photo's own view suddenly gets much worse (new splats landed in front of it), those splats are dropped
+   and the report says so.
 
 Where the camera comes much closer than the photo was (walking into a street), the splats there are drawn blurry:
 that part is painted again lightly, for detail, and the splats there are split into smaller ones.
@@ -98,7 +101,7 @@ that part is painted again lightly, for detail, and the splats there are split i
 | `prompt` | what the camera will find around: the surroundings, not the thing in the middle (it would be painted a second time). Empty: "the rest of the same place" |
 | `motion` | the flight to grow for, as in splat flight: ahead, wiggle, turn, orbit, rise |
 | `how_far` | in times splat flight's own move: 2 = an orbit of 40 degrees, a turn of 60, twice as far ahead |
-| `seed` | Klein's seed |
+| `seed` | Klein's seed and the training's: the same seed grows the same splat |
 | `max_steps` (more) | at most this many grow steps; the report says when the rest of the flight still has holes |
 | `paint_steps` (more) | Klein's sampling steps: 4 for the distilled Klein, about 30 for a base model |
 

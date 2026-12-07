@@ -266,6 +266,58 @@ check("memory: training the newest view in crops works, all of it is trained", a
       and all(bool(torch.isfinite(v).all()) for v in gt2.values()) and e_t < e3[0] + 0.01,
       f"{'; '.join(notes_t2)}; error where refined {e3[0]:.3f} -> {e_t:.3f}")
 
+# ---- the ground: the photo's floor as a plane, a painted floor guessed at another slope laid back onto it
+gp = sg.ground_plane(ph)
+check("ground: the photo's floor is found (y down, 1.5 below the camera)", gp is not None and gp[0][1] < -0.98
+      and abs(gp[1] - 1.5) < 0.05, f"n {np.round(gp[0], 3) if gp else None}, height {gp[1] if gp else 0:.3f}")
+floor_cam = {"p": [0.0, 0.0, 0.0], "yaw": 70.0, "pitch": -20.0}
+_, hf, _, _, _ = sg.holes(tuned, n1, ph, floor_cam, dev)
+tf_rgb, tf_z = truth(floor_cam, ph.vw, ph.vh, ph.vfov)
+yy_f = (np.arange(ph.vh)[:, None] + 0.5 - ph.vh / 2) / ph.vf
+tilted = (tf_z * np.exp(0.25 * yy_f)).astype(np.float32)        # rows lower down further away: a ground at another slope
+zl, part = sg.lock_ground(tilted, np.ones(tf_z.shape, bool), hf, floor_cam, ph)
+Rf, ef = sg._camera(floor_cam)
+xf, yf = np.meshgrid((np.arange(ph.vw) + 0.5 - ph.vw / 2) / ph.vf, (np.arange(ph.vh) + 0.5 - ph.vh / 2) / ph.vf)
+fp = (np.stack([xf, yf, np.ones_like(xf)], -1) * tf_z[..., None]) @ Rf + ef
+on_floor = hf & (np.abs(fp[..., 1] - 1.5) < 0.02)
+e_before = float(np.abs(np.log(tilted / tf_z))[on_floor].mean()) if on_floor.any() else 0.0
+e_after = float(np.abs(np.log(zl / tf_z))[on_floor].mean()) if on_floor.any() else 0.0
+check("ground lock: a painted floor at another slope is laid back onto the photo's", on_floor.mean() > 0.02 and part > 0.02
+      and e_after < 0.3 * e_before, f"floor {on_floor.mean() * 100:.0f} % of the view, locked {part * 100:.0f} %, "
+      f"depth error {e_before:.3f} -> {e_after:.3f}")
+wall = hf & ~on_floor & (np.abs(fp[..., 1] - 1.5) > 0.3)
+check("ground lock: what stands on it stays", float(np.abs(np.log(zl / tilted))[wall].mean()) < 0.02 if wall.any() else True,
+      f"wall change {float(np.abs(np.log(zl / tilted))[wall].mean()) if wall.any() else 0:.4f}")
+
+# ---- the training repeats with the same seed; a new splat that covers the photo's own view is caught and dropped
+band0 = sg.BAND
+sg.BAND = 16                                     # the test views fit in one band: rows to choose only in smaller ones
+try:
+    with torch.inference_mode():
+        sa, _, _ = sg.train(tuned, n1, ph, [rec], dev, steps=6, seed=7)
+        sb, _, _ = sg.train(tuned, n1, ph, [rec], dev, steps=6, seed=7)
+        sc, _, _ = sg.train(tuned, n1, ph, [rec], dev, steps=6, seed=8)
+finally:
+    sg.BAND = band0
+check("seed: the same seed trains the same, another one not", torch.equal(sa["xyz"], sb["xyz"]) and torch.equal(sa["sh"], sb["sh"])
+      and not torch.equal(sa["sh"], sc["sh"]))
+blob = sp.packed(np.array([[0.0, 0.0, 0.3 * middle]], np.float32), np.full((1, 3), 0.2 * middle, np.float32),
+                 np.array([[1.0, 0.0, 0.0, 0.0]], np.float32), 0.95, np.array([[1.0, 0.0, 1.0]], np.float32))
+gb = {k: torch.cat([tuned[k][:n1].float(), blob[k].float(), tuned[k][n1:].float()]) for k in tuned}
+ph.db = 40.0
+with torch.inference_mode():
+    gg, _, ng_ = sg.train(gb, n1 + 1, ph, [rec], dev, steps=4, new=(n1, n1 + 1))
+ph.db = 40.0
+with torch.inference_mode():
+    gn, _, nn_notes = sg.train(gb, n1 + 1, ph, [rec], dev, steps=4)
+pg = sp.render({k: v.float() for k, v in gg.items()}, c0, W, H, ph.fov)[0].numpy()
+pn = sp.render({k: v.float() for k, v in gn.items()}, c0, W, H, ph.fov)[0].numpy()
+dbg, dbn = (10 * math.log10(1 / float(((p - rgb) ** 2).mean())) for p in (pg, pn))
+check("guard: a new splat in front of the photo is dropped, the photo's view comes back", any("1 new splats" in t for t in ng_)
+      and len(gg["xyz"]) == len(gn["xyz"]) - 1 and dbg > dbn + 3, f"{'; '.join(ng_[:2])}; {dbn:.1f} -> {dbg:.1f} dB")
+check("guard: without a fall nothing is dropped", not any("in front of it dropped" in t for t in notes + nn_notes))
+del ph.db
+
 # ---- the node
 try:
     from nodes.scene3d import nodes_splat_grow as ng  # noqa: E402

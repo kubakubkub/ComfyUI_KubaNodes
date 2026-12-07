@@ -95,7 +95,8 @@ class KUBA_SplatGrow(io.ComfyNode):
                 io.Float.Input("how_far", default=2.0, min=0.25, max=5.0, step=0.25,
                                tooltip="How far, in times the splat flight's own move (1 = what one photo carries; 2 = "
                                        "twice: an orbit of 40 degrees, a turn of 60). More = more steps, more painted."),
-                io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff, control_after_generate=True),
+                io.Int.Input("seed", default=0, min=0, max=0xffffffffffffffff, control_after_generate=True,
+                             tooltip="Klein's painting and the training: the same seed grows the same splat."),
                 io.Int.Input("max_steps", default=6, min=1, max=16, advanced=True,
                              tooltip="At most this many grow steps (each about 1.5-2 minutes); a long flight with few "
                                      "steps paints larger holes at once."),
@@ -178,7 +179,8 @@ class KUBA_SplatGrow(io.ComfyNode):
             steps = sg.steps_for(hole.mean() + 0.5 * (blur.mean() if blur is not None else 0.0))
             try:
                 g, n, rec, more = sg.grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps, stop,
-                                               lambda i, total: bar.update_absolute(done + i * sg.STEPS // total, most * sg.STEPS), blur)
+                                               lambda i, total: bar.update_absolute(done + i * sg.STEPS // total, most * sg.STEPS), blur,
+                                               seed=int(seed) + k)
             except sg.NoRoom as e:                          # the card is full: keep what has grown so far
                 painted.pop()
                 stopped = True

@@ -258,6 +258,93 @@ def tie_depth(zm, okm, zr, hole):
     return np.exp(np.log(np.maximum(zm, 1e-9)) + s + full).astype(np.float32), math.exp(s)
 
 
+# ------------------------------------------------------------------------------------------ the ground
+
+GROUND_TILT = 45.0     # the photo's ground: surfaces facing up within this many degrees ...
+GROUND_FIT = 0.01      # ... a plane through them, within this part of their middle distance
+GROUND_MIN = 0.03      # ... holding at least this part of what the photo shows (else: no ground lock)
+LOCK_TILT = 25.0       # a painted surface facing the ground's way within this many degrees is ground ...
+LOCK_FAR = 1.0         # ... when the depth model puts it within e^this times the plane's distance
+
+
+def ground_plane(photo):
+    """The photo's ground as a plane (n, d) with n . x + d = 0 in the splat's frame (= the photo camera's: x right,
+    y down, z ahead), n pointing up, d = the camera's height above it; None when the photo shows too little ground.
+    Fitted once (RANSAC, seeded) and kept on the photo."""
+    if hasattr(photo, "_ground"):
+        return photo._ground
+    photo._ground = None
+    s = max(1, int(round(math.sqrt(photo.h * photo.w / 40_000))))
+    z = photo.z[::s, ::s].astype(np.float64)
+    ok = photo.ok[::s, ::s] & (z > 0)
+    h, w = z.shape
+    K = photo.K
+    u = ((np.arange(w) * s + 0.5) / photo.w - K[2]) / K[0]
+    v = ((np.arange(h) * s + 0.5) / photo.h - K[3]) / K[1]
+    P = np.stack([u[None, :] * z, v[:, None] * z, z], -1)
+    nrm = np.cross(np.gradient(P, axis=1), np.gradient(P, axis=0))
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-12)
+    nrm = np.where(((nrm * P).sum(-1) > 0)[..., None], -nrm, nrm)        # facing the camera
+    cand = ok & (-nrm[..., 1] > math.cos(math.radians(GROUND_TILT)))
+    if cand.sum() < max(200, GROUND_MIN * ok.sum()):
+        return None
+    pts = P[cand]
+    tol = GROUND_FIT * float(np.median(pts[:, 2]))
+    rng = np.random.default_rng(0)
+    best = None
+    for _ in range(200):
+        a, b, c = pts[rng.choice(len(pts), 3, replace=False)]
+        n = np.cross(b - a, c - a)
+        if np.linalg.norm(n) < 1e-12:
+            continue
+        n /= np.linalg.norm(n)
+        inl = np.abs((pts - a) @ n) < tol
+        if best is None or inl.sum() > best.sum():
+            best = inl
+    if best is None or best.sum() < max(200, GROUND_MIN * ok.sum()):
+        return None
+    q = pts[best]
+    c0 = q.mean(0)
+    n = np.linalg.svd(q - c0, full_matrices=False)[2][-1]
+    n = -n if n[1] > 0 else n                                            # up = -y
+    d = -float(n @ c0)
+    if d <= 0 or -n[1] < math.cos(math.radians(GROUND_TILT)):           # the camera under it, or a wall
+        return None
+    photo._ground = (n.astype(np.float64), d)
+    return photo._ground
+
+
+def lock_ground(z, okm, hole, cam, photo):
+    """The painted ground in the holes laid onto the photo's ground plane (a depth model guesses the slope of a ground
+    it sees on its own a few degrees off: the grown ground would rise or sink away from the photo's).
+    -> (depth, the part of the view locked)."""
+    pl = ground_plane(photo)
+    if pl is None or not hole.any():
+        return z, 0.0
+    n, d = pl
+    h, w = z.shape
+    f = photo.vf
+    R, eye = _camera(cam)
+    xs, ys = np.meshgrid((np.arange(w) + 0.5 - w / 2) / f, (np.arange(h) + 0.5 - h / 2) / f)
+    dc = np.stack([xs, ys, np.ones_like(xs)], -1)
+    den = (dc @ R) @ n
+    t = -(float(n @ eye) + d) / np.where(np.abs(den) > 1e-9, den, -1e-9)
+    P = dc * z[..., None].astype(np.float64)
+    nc = np.cross(np.gradient(P, axis=1), np.gradient(P, axis=0))
+    nc /= np.maximum(np.linalg.norm(nc, axis=-1, keepdims=True), 1e-12)
+    nw = (nc @ R) @ n
+    nw = np.where((nc * P).sum(-1) > 0, -nw, nw)                        # facing the camera, measured against up
+    lz = np.log(np.maximum(z, 1e-9))
+    lt = np.log(np.maximum(t, 1e-9))
+    ground = hole & okm & (den < 0) & (t > 0) & (nw > math.cos(math.radians(LOCK_TILT))) & (np.abs(lz - lt) < LOCK_FAR)
+    ground = cv2.morphologyEx(ground.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+    if ground.mean() < 0.002:
+        return z, 0.0
+    wt = cv2.GaussianBlur(ground.astype(np.float32), (0, 0), 3.0)
+    wt = np.where(hole & (den < 0) & (t > 0), wt, 0.0)                   # outside the holes the splat's own depth stays
+    return np.exp(lz + wt * (lt - lz)).astype(np.float32), float(ground.mean())
+
+
 def _camera(cam):
     """-> (rows: the camera's axes in the splat's frame, its place); a record's camera as it is."""
     if "R" in cam:
@@ -299,10 +386,14 @@ def new_splats(fill, z_new, okm, hole, cam, photo):
     zq = xw[:, 2]
     uq = (K[0] * xw[:, 0] / np.maximum(zq, 1e-9) + K[2]) * photo.w
     vq = (K[1] * xw[:, 1] / np.maximum(zq, 1e-9) + K[3]) * photo.h
-    inside = (zq > 0) & (uq >= 0) & (uq < photo.w) & (vq >= 0) & (vq < photo.h)
+    # inside the photo: with its size (3 sigma) - a large splat next to the photo camera would cover the photo
+    sel_all = np.flatnonzero(keep)
+    r3 = 3 * scale[sel_all].max(1)
+    rp = r3 * K[1] * photo.h / np.maximum(zq, 1e-9)
+    inside = (zq > -r3) & ((zq <= r3) | ((uq > -rp) & (uq < photo.w + rp) & (vq > -rp) & (vq < photo.h + rp)))
     zp = cv2.erode(np.where(photo.ok, photo.z, np.inf).astype(np.float32), np.ones((5, 5), np.uint8))
     hidden = ~inside | (zq > zp[np.clip(vq, 0, photo.h - 1).astype(int), np.clip(uq, 0, photo.w - 1).astype(int)] * 1.05)
-    sel = np.flatnonzero(keep)[hidden]
+    sel = sel_all[hidden]
     return sp.packed(xw[hidden].astype(np.float32), scale[sel], qw[hidden].astype(np.float32), st.OPACITY, col[sel])
 
 
@@ -441,10 +532,16 @@ def steps_for(share):
     return int(round(min(STEPS, max(MIN_STEPS, STEPS * (0.5 + share)))))
 
 
-def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=None):
+GUARD_DB = 3.0         # the photo's own view this much worse than after the last step: something new covers it
+GUARD_SEEN = 0.1       # ... and the new splats the photo view shows with more weight than this are dropped
+
+
+def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=None, seed=0, new=None):
     """g's first n splats (and the new ones among them) trained against the photo and every filled view in recs.
     free: bytes of graphics card memory to plan with (None: what the card has free; on the processor no plan).
-    -> (the splat, how many of it are tuned (the rest: the layer behind edges), notes)."""
+    seed: the rows trained on each step (the same seed trains the same). new: (first, end) of this step's new
+    splats in g: when the photo's own view came out GUARD_DB worse than the last training left it (photo.db), those
+    it shows are dropped. -> (the splat, how many of it are tuned (the rest: the layer behind edges), notes)."""
     mid = photo.middle
     free = free_memory(dev) if free is None else free        # before the splats go to the card: need() counts them
     with torch.inference_mode(False), torch.enable_grad():
@@ -513,6 +610,21 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                     e += float(((im - tgt[i][r0:r0 + len(im)]) ** 2).sum())
             return 10 * math.log10(1 / max(e / tgt[i].numel(), 1e-12))
         before = error(0)
+        guard = []
+        last = getattr(photo, "db", None)
+        if new is not None and last is not None and before < last - GUARD_DB:
+            a, b = new
+            bad = torch.zeros(len(g["xyz"]), dtype=torch.bool, device=dev)
+            bad[a:b] = seen_photo[a:b] > GUARD_SEEN
+            with torch.no_grad():
+                spl.P["op"][bad[:len(spl.P["op"])]] = -30.0       # gone (the alive filter drops them at the end)
+            tunable = tunable & ~bad[:n]
+            fixed = error(0)
+            guard.append(f"the photo's own view had fallen to {before:.1f} dB (after the last step {last:.1f}): "
+                         f"{int(bad.sum()):,} new splats in front of it dropped -> {fixed:.1f} dB"
+                         + ("" if fixed >= last - GUARD_DB else " - still worse: the cause is not the new splats (squashed or split ones?)"))
+            before = fixed
+        gen = torch.Generator().manual_seed(int(seed) & 0x7FFFFFFFFFFFFFFF)
         P = spl.P
         for it in range(steps):
             if stop:
@@ -535,7 +647,7 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                     band[i] = band_of(vw)
             hh = views[i].h
             bd = min(band[i], hh)
-            r0 = int(torch.randint(0, hh - bd + 1, (1,)))
+            r0 = int(torch.randint(0, hh - bd + 1, (1,), generator=gen))
             im, cov, dep = views[i].draw(r0, r0 + bd)
             t = tgt[i][r0:r0 + bd]
             loss = 0.8 * (im - t).abs().mean() + 0.2 * (1 - st._ssim(im, t, win))
@@ -557,6 +669,18 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                 progress(it + 1, steps)
         views[0].build()
         after = error(0)
+        if after < before - GUARD_DB:                  # the training itself covered the photo: what came into its view goes
+            now = torch.zeros(len(g["xyz"]), device=dev)
+            with torch.no_grad():
+                b0 = band_of(views[0])
+                for r0 in range(0, views[0].h, b0):
+                    views[0].draw(r0, min(views[0].h, r0 + b0), now)
+                bad = (now[:n] > GUARD_SEEN) & ~(seen_photo[:n] > GUARD_SEEN)
+                spl.P["op"][bad] = -30.0
+            fixed = error(0)
+            guard.append(f"the training covered the photo's own view ({before:.1f} -> {after:.1f} dB): {int(bad.sum()):,} splats "
+                         f"that came into it dropped -> {fixed:.1f} dB")
+            after = fixed
         with torch.no_grad():
             xyz, ls, q, op, col = spl.now()
             alive = op > 0.02
@@ -564,7 +688,8 @@ def train(g, n, photo, recs, dev, steps=STEPS, stop=None, progress=None, free=No
                    "opacity": op[alive].cpu(), "sh": ((col[alive] - 0.5) / sp.C0)[:, None, :].cpu()}
             n_keep = int(alive[:n].sum())
         del spl, views, opt
-    return out, n_keep, [f"the photo's own view {before:.1f} -> {after:.1f} dB", *fitted]
+    photo.db = after
+    return out, n_keep, [f"the photo's own view {before:.1f} -> {after:.1f} dB", *guard, *fitted]
 
 
 NEEDLE = 3.0           # a splat this many times longer than its second axis is split along its length only
@@ -625,7 +750,7 @@ def split(g, mask, pieces=None):
 
 
 def grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps=STEPS, stop=None, progress=None,
-              blur=None):
+              blur=None, seed=0):
     """One step: the filled view (fill = kept outside the holes, raw = the model's whole picture, both (h, w, 3) 0..1)
     -> new splats, drapes squashed, the layer behind edges dropped in the holes, everything trained.
     depth_of(picture) -> (depth along the view, where it counts). blur: where the view was refined (painted again
@@ -634,6 +759,7 @@ def grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps
     fill = match_colours(fill, raw, hole if blur is None else hole | blur)
     zm, okm = depth_of(fill)
     z_new, scale = tie_depth(zm, okm, dep, hole)
+    z_new, locked = lock_ground(z_new, okm, hole, cam, photo)
     new = new_splats(fill, z_new, okm, hole, cam, photo)
     front = {k: v[:n] for k, v in g.items()}
     behind = {k: v[n:] for k, v in g.items()}
@@ -679,9 +805,11 @@ def grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps
     rec = record(fill, z_new, okm, cam, photo, full=n_split > 0)
     g_all = {k: torch.cat([front[k].float(), new[k].float(), behind[k].float()]) for k in front}
     nn_ = len(front["xyz"]) + len(new["xyz"])
-    out, n_keep, notes = train(g_all, nn_, photo, recs + [rec], dev, steps, stop, progress)
+    first = len(front["xyz"])
+    out, n_keep, notes = train(g_all, nn_, photo, recs + [rec], dev, steps, stop, progress, seed=seed, new=(first, nn_))
+    ground = f", ground locked on {locked * 100:.0f} % of the view" if locked else ""
     notes = [f"{len(new['xyz']):,} new splats, {n_split:,} split for detail, {int(dr.sum()):,} drapes squashed, "
-             f"{int(drop.sum()):,} guessed splats behind edges dropped, depth scale {scale:.2f}", *notes]
+             f"{int(drop.sum()):,} guessed splats behind edges dropped, depth scale {scale:.2f}{ground}", *notes]
     return out, n_keep, rec, notes
 
 

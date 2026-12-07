@@ -21,6 +21,12 @@ New:
   place, so outdoors the speeds fit the street around the camera. With nothing connected it
   shows a sample. Examples `image_to_splat.json` and `splat_to_video.json` (the flight goes into kubakub motion guide,
   where a video model repaints it), described in [docs/splat.md](docs/splat.md). Tests in `test_splat_lift.py`.
+- **kubakub splat grow:** flies further into a photo splat than one photo carries: around the corner, down the street,
+  an orbit around the square. Step by step, Klein paints what the flight would see beyond the splat, MoGe gives it a
+  depth, and the splat is trained on it together with the photo. Painted ground lies on the photo's own ground; the
+  photo's own view is checked every step and kept; the same seed grows the same splat. When the graphics card is
+  full it stops and keeps what has grown. Example `splat_grow.json`, described in [docs/splat.md](docs/splat.md).
+  Tests in `test_splat_grow.py`.
 
 ## 0.7.6 (2026-12-01)
 
