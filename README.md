@@ -154,20 +154,19 @@ each part needs, plus the cache and menu settings.
 
 ## What's new
 
-**0.7.6** is a security update; please update. Models, Blender and the shelf's library are now stricter about which
-files a workflow or another computer can reach. YOLO tracking needs a recent ultralytics (tested with 8.4.189) and
-torch 2.6 or newer. If yours is too old, the tracker says what to update.
+**0.7.7** turns one photo into a place in 3D that you can film.
 
-New: **regions to mask files** saves your regions as named PNG masks and ID maps for After Effects,
-Houdini or TouchDesigner. Start with
-[`regions_to_mask_files.json`](example_workflows/regions_to_mask_files.json).
+- **kubakub splatter** makes a gaussian splat from a single photo or a 360 panorama. Connect Flux 2 Klein and it paints
+  what the photo never saw, so the camera can go further. Start with
+  [`image_to_splat.json`](example_workflows/image_to_splat.json).
+- **kubakub splat flight** films a smooth camera flight through the splat. Look around on the node, save views, press
+  play, then render the pictures, the depth and the alpha. Start with
+  [`splat_flight.json`](example_workflows/splat_flight.json).
+- **land on photo**: the film starts and ends exactly on your facade photo, so the wall opens into depth and closes again.
+- **sound**: the splats move and light up with a song, and windows, gates or other regions can each hear their own part.
+- **dream**: flocks of splats come loose, drift on slow swirls and settle again.
 
-Tracker, track draw, compare, pointclouder and crop now tell you when their input has changed and they still show the
-last run. All but crop can load the new one with a click (inside a subgraph, press Run). Panels on the nodes keep
-the width of their node.
-
-**0.7.5**: you can drop whole folders on the shelf and search its library by prompt, file name, model, LoRA or tag.
-Click a file to see its settings or load its workflow. The shelf can also collect what you rendered this session.
+How it all works: [splat flight](docs/splat.md).
 
 Older versions are in the [changelog](CHANGELOG.md).
 
