@@ -10,19 +10,35 @@ import { findFloor, findInside } from "./kubakub_splat_find.js";
 import { MAX_HOLD, MAX_KEYS, MAX_VIEWS, axes, flight, ownViews, pose, readPlan, recorded, relevel, upright, whole } from "./kubakub_splat_path.js";
 
 const TEX_W = 2048, FLOATS = 12;                       // 3 texels of 4 floats a splat (splat.preview_bytes)
+const WAVES = 12, FLOW = 8, STEPS = 5;                 // the waves of 'dream' (kubakub/splat_dream.py)
 
 const VERT = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D D; uniform vec3 eye; uniform mat3 R; uniform vec2 size; uniform float f, near, grow;
+uniform vec4 wk[${WAVES}], wc[${WAVES}]; uniform vec4 dream;        // dream: amount now, time, a swirl's size, how far
 in uint id;
+uniform float stray; float seen = 1.;
+vec4 drift(vec3 p, bool fly) {                        // = splat_dream.apply (there y is down and z ahead); w = its size, fly = a stray's copy
+  if (dream.x <= 0.) return vec4(p, 1.);
+  vec3 x = vec3(p.x, -p.y, -p.z) / dream.z; float s = 0.;
+  for (int j = ${FLOW}; j < ${WAVES}; j++) s += sin(dot(x, wk[j].xyz) + wk[j].w * dream.y + wc[j].w);
+  float far = dream.w * dream.x * smoothstep(0., 1., (s / float(${WAVES - FLOW}) * .9 + 1.5 * dream.x - .55) / .6);
+  float o = !fly ? 0. : sin(91. * x.x + 37. * x.y - 53. * x.z + 3. * sin(17. * x.y + 11. * x.z)) + sin(-43. * x.x + 79. * x.y + 61. * x.z + 3. * sin(13. * x.x - 19. * x.z))
+    + sin(67. * x.x - 59. * x.y + 31. * x.z + 3. * sin(23. * x.x + 7. * x.y));
+  if (fly) { far *= stray; seen = clamp((o - 1.2) / .5, 0., 1.) * min(1., far / .15); }
+  for (int i = 0; i < ${STEPS}; i++) { vec3 v = vec3(0.);
+    for (int j = 0; j < ${FLOW}; j++) v += wc[j].xyz * cos(dot(x, wk[j].xyz) + wk[j].w * dream.y + wc[j].w);
+    x += v * far / float(${STEPS}); }
+  x *= dream.z; return vec4(x.x, -x.y, -x.z, fly ? 1. - .45 * far / (far + .2) : 1.);
+}
 out vec2 q; flat out vec4 col;
 vec4 at(int k) { return texelFetch(D, ivec2(k % ${TEX_W}, k / ${TEX_W}), 0); }
 void main() {
   gl_Position = vec4(0., 0., 2., 1.); q = vec2(0.); col = vec4(0.);
-  int k = int(id) * 3; vec4 a = at(k), b = at(k + 1), c = at(k + 2);
-  vec3 p = R * (a.xyz - eye);                           // x right, y down, z ahead
+  int k = int(id & 0x7fffffffu) * 3; vec4 a = at(k), b = at(k + 1), c = at(k + 2);
+  vec4 at_ = drift(a.xyz, id > 0x7fffffffu); vec3 p = R * (at_.xyz - eye);                           // x right, y down, z ahead
   if (p.z <= near) return;
-  mat3 S = mat3(b.x, b.y, b.z, b.y, b.w, c.x, b.z, c.x, c.y) * grow * grow;
+  mat3 S = mat3(b.x, b.y, b.z, b.y, b.w, c.x, b.z, c.x, c.y) * grow * grow * at_.w * at_.w;
   S = R * S * transpose(R);
   vec2 lim = 1.3 * size / 2. / f, t = clamp(p.xy / p.z, -lim, lim);
   vec3 jx = vec3(f / p.z, 0., -f * t.x / p.z), jy = vec3(0., f / p.z, -f * t.y / p.z);
@@ -34,7 +50,7 @@ void main() {
   vec2 px = f * p.xy / p.z + e1 * corner.x * sqrt(l1) + vec2(-e1.y, e1.x) * corner.y * sqrt(l2);
   q = corner;
   col = vec4(mod(c.z, 256.), floor(c.z / 256.), c.w, 255.) / 255.;
-  col.a = a.w * clamp((p.z - near) / near, 0., 1.);
+  col.a = a.w * seen * clamp((p.z - near) / near, 0., 1.);
   gl_Position = vec4(px.x / size.x * 2., -px.y / size.y * 2., 0., 1.);
 }`;
 const FRAG = `#version 300 es
@@ -52,7 +68,7 @@ class SplatView {
     gl.attachShader(p, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FRAG));
     gl.bindAttribLocation(p, 0, "id"); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
-    this.u = Object.fromEntries(["D", "eye", "R", "size", "f", "near", "grow"].map(n => [n, gl.getUniformLocation(p, n)]));
+    this.u = Object.fromEntries(["D", "eye", "R", "size", "f", "near", "grow", "wk", "wc", "dream", "stray"].map(n => [n, gl.getUniformLocation(p, n)]));
     this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao);
     this.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 1, gl.UNSIGNED_INT, 0, 0); gl.vertexAttribDivisor(0, 1);
@@ -65,35 +81,58 @@ class SplatView {
     this.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEX_W, rows, 0, gl.RGBA, gl.FLOAT, full);
     for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
-    this.data = data; this.order = new Uint32Array(n); this.keys = new Uint16Array(n); this.sorted = null;
-    this.depth = new Float32Array(n);
+    this.data = data; this.sorted = this.flock = null; this.room(n);
   }
-  sort(eye, fwd, near) {                                // far to near, 65536 steps of the same ratio (fine at every distance)
+  room(m) { this.order = new Uint32Array(m); this.keys = new Uint16Array(m); this.depth = new Float32Array(m); }
+  strays(size) {                                        // the splats whose copies fly (splat_dream.strays), once per splat
+    if (this.flock?.size === size) return this.flock.ids;
+    const { data, n } = this, ids = [], { sin } = Math;
+    for (let i = 0, j = 0; i < n; i++, j += FLOATS) { const a = data[j] / size, b = -data[j + 1] / size, c = -data[j + 2] / size;
+      if (sin(91 * a + 37 * b - 53 * c + 3 * sin(17 * b + 11 * c)) + sin(-43 * a + 79 * b + 61 * c + 3 * sin(13 * a - 19 * c)) + sin(67 * a - 59 * b + 31 * c + 3 * sin(23 * a + 7 * b)) > 1.2) ids.push(i); }
+    this.flock = { size, ids: Uint32Array.from(ids) }; this.room(n + ids.length);
+    return this.flock.ids;
+  }
+  drifted(j, fwd, d, fly) {                             // how much further ahead splat data[j] is in the dream; a copy exactly, the surface in one step
+    const { data } = this, { sin, cos } = Math, W = d.waves; let x = data[j] / d.size, y = -data[j + 1] / d.size, z = -data[j + 2] / d.size, s = 0;
+    for (let k = FLOW; k < WAVES; k++) { const w = W[k]; s += sin(x * w[0] + y * w[1] + z * w[2] + w[3] * d.t + w[7]); }
+    let u = Math.max(0, Math.min(1, (s / (WAVES - FLOW) * .9 + 1.5 * d.now - .55) / .6)); if (!u) return 0;
+    const far = d.far * d.now * u * u * (3 - 2 * u) * (fly ? d.stray : 1), steps = fly ? STEPS : 1, x0 = x, y0 = y, z0 = z;
+    for (let i = 0; i < steps; i++) { let a = 0, b = 0, c = 0;
+      for (let k = 0; k < FLOW; k++) { const w = W[k], q = cos(x * w[0] + y * w[1] + z * w[2] + w[3] * d.t + w[7]); a += w[4] * q; b += w[5] * q; c += w[6] * q; }
+      x += a * far / steps; y += b * far / steps; z += c * far / steps; }
+    return d.size * ((x - x0) * fwd[0] - (y - y0) * fwd[1] - (z - z0) * fwd[2]);
+  }
+  sort(eye, fwd, near, dream) {                              // far to near, 65536 steps of the same ratio (fine at every distance)
     const s = this.sorted;
-    if (s && s.near === near && s.eye.every((v, i) => v === eye[i]) && s.fwd.every((v, i) => v === fwd[i])) return;
-    const { n, data, depth, keys, order } = this, count = new Uint32Array(65537);
+    const now = dream ? `${dream.t} ${dream.now} ${dream.size}` : "";
+    if (s && s.near === near && s.now === now && s.eye.every((v, i) => v === eye[i]) && s.fwd.every((v, i) => v === fwd[i])) return;
+    const ids = dream ? this.strays(dream.size) : [], { n, data, depth, keys, order } = this, m = n + ids.length, count = new Uint32Array(65537);
     const shift = eye[0] * fwd[0] + eye[1] * fwd[1] + eye[2] * fwd[2];
     let used = 0, far = near;
     for (let i = 0, j = 0; i < n; i++, j += FLOATS) {
-      const z = depth[i] = data[j] * fwd[0] + data[j + 1] * fwd[1] + data[j + 2] * fwd[2] - shift;
+      const z = depth[i] = data[j] * fwd[0] + data[j + 1] * fwd[1] + data[j + 2] * fwd[2] - shift + (dream ? this.drifted(j, fwd, dream, false) : 0);
       if (z > far) far = z;
     }
+    for (let i = n; i < m; i++) { const j = ids[i - n] * FLOATS;
+      const z = depth[i] = data[j] * fwd[0] + data[j + 1] * fwd[1] + data[j + 2] * fwd[2] - shift + this.drifted(j, fwd, dream, true);
+      if (z > far) far = z; }
     const top = Math.log(far), per = 65535 / Math.max(1e-6, top - Math.log(near));
-    for (let i = 0; i < n; i++) if (depth[i] > near) {
+    for (let i = 0; i < m; i++) if (depth[i] > near) {
       const k = Math.max(0, Math.min(65535, Math.floor((top - Math.log(depth[i])) * per)));       // a whole number: it is an index
       keys[i] = k; count[k + 1]++; used++;
     }
     for (let k = 0; k < 65536; k++) count[k + 1] += count[k];
-    for (let i = n - 1; i >= 0; i--) if (depth[i] > near) order[count[keys[i]]++] = i;      // the same distance: the first in the file on top, as in the render
-    this.used = used; this.sorted = { eye: [...eye], fwd: [...fwd], near };
+    for (let i = m - 1; i >= 0; i--) if (depth[i] > near) order[count[keys[i]]++] = i < n ? i : (ids[i - n] | 0x80000000) >>> 0;      // the same distance: the first in the file on top, as in the render
+    this.used = used; this.sorted = { eye: [...eye], fwd: [...fwd], near, now };
     const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     gl.bufferData(gl.ARRAY_BUFFER, order.subarray(0, used), gl.DYNAMIC_DRAW);
   }
-  draw(cam, level, fov, near, grow, bg) {
+  draw(cam, level, fov, near, grow, bg, dream) {               // dream: null or { now, t, waves, size, far }
     const gl = this.gl, W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, [eye, r, u, f] = pose(cam, level);
     gl.viewport(0, 0, W, H); gl.clearColor(...bg, 1); gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.n) return;
-    this.sort(eye, f, near);
+    if (dream && !(dream.now > 0)) dream = null;
+    this.sort(eye, f, near, dream);
     gl.useProgram(this.p); gl.bindVertexArray(this.vao);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(this.u.D, 0);
     gl.uniform3fv(this.u.eye, eye);
@@ -101,6 +140,10 @@ class SplatView {
     gl.uniform2f(this.u.size, W, H);
     gl.uniform1f(this.u.f, Math.min(W, H) / 2 / Math.tan(fov * Math.PI / 360));
     gl.uniform1f(this.u.near, near); gl.uniform1f(this.u.grow, grow);
+    if (dream) {
+      gl.uniform4fv(this.u.wk, dream.waves.flatMap(w => w.slice(0, 4))); gl.uniform4fv(this.u.wc, dream.waves.flatMap(w => w.slice(4, 8)));
+      gl.uniform4f(this.u.dream, dream.now, dream.t, dream.size, dream.far); gl.uniform1f(this.u.stray, dream.stray);
+    } else gl.uniform4f(this.u.dream, 0, 0, 1, 0);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.used);
   }
@@ -205,9 +248,16 @@ function flightUI(node) {
     time.textContent = st.rec ? `${st.rec.t.toFixed(1)} s` : `${(st.a * +val("seconds", 5)).toFixed(2)} s`;
     if (view && st.cam && st.meta) {
       const bg = /^#[0-9a-f]{6}/i.test(val("background", "")) ? [1, 3, 5].map(i => parseInt(val("background").slice(i, i + 2), 16) / 255) : [0, 0, 0];
-      view.draw(st.cam, plan().level, +val("fov", 60), st.meta.near, +val("splat_size", 1), bg);
+      view.draw(st.cam, plan().level, +val("fov", 60), st.meta.near, +val("splat_size", 1), bg, dreaming());
     }
     if (st.playing || st.keys.size || st.rec) paint(); else st.last = 0;
+  }
+  function dreaming() {                                 // 'dream' at this moment of the flight (splat_dream.envelope); the swirls need the time
+    const d = st.meta?.dream, amount = +val("dream", 0); if (!d || !(amount > 0)) return null;
+    const secs = Math.max(0.1, +val("seconds", 5)), t = st.a * secs, land = String(val("land_on_photo", "off")), ramp = Math.min(d.settle, 0.35 * secs);
+    let now = Math.min(1, amount);
+    for (const [on, x] of [[land.startsWith("start"), t], [land.endsWith("end"), secs - t]]) if (on) { const u = Math.min(1, Math.max(0, (x - 0.2 * ramp) / Math.max(1e-6, ramp))); now *= u * u * (3 - 2 * u); }
+    return { ...d, now, t };
   }
   function move(x, y, z, k) {                           // right, up, ahead
     const [r, u, f] = axes(st.cam); k *= speed();
@@ -364,7 +414,7 @@ function flightUI(node) {
     } else if (st.meta) st.meta = m;
     buildAll(); paint();
   };
-  for (const n of ["width", "height", "fov", "ease", "seconds", "splat_size", "background"]) {       // the live view follows the settings
+  for (const n of ["width", "height", "fov", "ease", "seconds", "splat_size", "background", "dream", "land_on_photo"]) {       // the live view follows the settings
     const w = W_(n); if (!w) continue; const cb = w.callback; w.callback = function () { const r = cb?.apply(this, arguments); if (n === "seconds" && !st.rec) buildAll(); paint(); return r; };
   }
   new ResizeObserver(() => { const need = ctl.offsetHeight + 230; if (ctl.offsetHeight && need !== el.kksNeed) { el.kksNeed = need; node.graph?.setDirtyCanvas(true, true); } }).observe(ctl);

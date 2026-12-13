@@ -21,6 +21,8 @@ New:
   **The splat hears the song**: connect a song (or kubakub sound) and the splats pop out, grow and light up with it;
   with regions on the facade photo (kubakub regions, masks from After Effects) each group hears its own voice - the
   windows the beat, the next groups the highs, the mids, the bass. The sound goes on to the new `audio` output.
+  **dream**: flocks of splats come loose, drift on slow swirls and settle again, live on the node too; with
+  land_on_photo the wall is back in its place when the film lands.
 - **kubakub splatter:** one 360 panorama or one photo, with the depth of ComfyUI's MoGe nodes, becomes a gaussian
   splat for splat flight; the flight starts where the picture was taken. A second layer behind the edges closes the gaps
   when the camera moves. For small moves near that place: it does not make up the next room. The sky does not count for the size of the

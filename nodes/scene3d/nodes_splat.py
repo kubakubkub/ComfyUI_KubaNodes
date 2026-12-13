@@ -19,6 +19,7 @@ from comfy_api.latest import io
 
 from ...kubakub import shader_render as sr
 from ...kubakub import splat as sp
+from ...kubakub import splat_dream as sd
 from ...kubakub import splat_sound as ss
 from ...kubakub import sound as so
 from ...kubakub.io_types import RegionsType, SoundType, SplatType
@@ -121,6 +122,10 @@ class KUBA_SplatFlight(io.ComfyNode):
                                            "regions from matrix / masks ..., or a mask) - each group hears its own voice: "
                                            "the group with the most regions (the windows) the beat, the next ones the "
                                            "highs, the mids, the bass. Splats outside the regions stay calm."),
+                io.Float.Input("dream", default=0.0, min=0.0, max=1.0, step=0.05, optional=True,
+                               tooltip="Flocks of splats come loose, drift on slow swirls and settle again, as in a dream. 0 = "
+                                       "off, 0.3 = a few flocks, 1 = the whole place floats. With land_on_photo everything is "
+                                       "back in its place when the film lands."),
             ],
             outputs=[
                 io.Image.Output("images"),
@@ -136,7 +141,7 @@ class KUBA_SplatFlight(io.ComfyNode):
     @classmethod
     def execute(cls, splat=None, views="", seconds=5.0, width=1280, height=720, fov=60.0, ease="smooth", fps=25.0,
                 splat_size=1.0, background="#000000", motion="ahead", land_on_photo="off", photo=None, audio=None, sound=None,
-                regions=None) -> io.NodeOutput:
+                regions=None, dream=0.0) -> io.NodeOutput:
         t0 = time.perf_counter()
         own = None
         if splat is None:
@@ -156,7 +161,7 @@ class KUBA_SplatFlight(io.ComfyNode):
         near = NEAR * size
         reach = most / 6 if home and most else 1.3 * size  # what the camera keeps in the middle (a picture: its place)
         moved = (lambda v: sp.motion_views(v, motion, reach)) if splat is not None else (lambda v: v)
-        meta = {"total": len(g["xyz"]), "size": size, "near": near, "first": first,
+        meta = {"total": len(g["xyz"]), "size": size, "near": near, "first": first, "dream": {"waves": sd.WAVES, "size": sd.SWIRL * reach, "far": sd.FAR, "stray": sd.STRAY, "settle": sd.SETTLE},
                 "views": moved(own or sp.own_views(first, size)),
                 "sample": own is not None or (splat is not None and motion != "ahead")}   # sample = the live view flies these views
         own = moved([sp.relevel(v, (0, 0), level) for v in own] if own else sp.own_views(sp.first_view(xyz, level, most)[0], size))
@@ -231,6 +236,9 @@ class KUBA_SplatFlight(io.ComfyNode):
                 heard_by = {v: int((voice == ss.VOICES.index(v)).sum()) for v in ss.VOICES[1:]}
                 notes.append("regions hear: " + ", ".join(f"{gname} = {v}" for gname, v in voices.items())
                              + " (" + ", ".join(f"{k} {c:,} splats" for k, c in heard_by.items() if c) + ")")
+        dream = min(1.0, max(0.0, float(dream or 0)))
+        if dream > 0:
+            notes.append(f"dream {dream:g}: flocks of splats drift on slow swirls" + (", settled when the film lands" if land != "off" else ""))
         _ram_check("kubakub splat flight", n, W, H, 32)      # images + depth + alpha + the distances, float32
         dev = mm.get_torch_device()
         need = sum(v.numel() * 4 for v in g.values()) + len(g["xyz"]) * 400 + sp.FRAGMENTS * 160 + W * H * 40
@@ -252,6 +260,9 @@ class KUBA_SplatFlight(io.ComfyNode):
                 if per is not None:
                     sn = {k: (per[k][f] if k != "bands" else list(per["bands"][f])) for k in ("level", "low", "mid", "high", "beat", "bands")}
                     gf = ss.apply(gd, ss.energy(sn, vdev, dshare), amounts, float(sn["high"]), float(f % 97), listens)
+                if dream > 0:
+                    t = f / float(fps)
+                    gf = sd.apply(gf, t, dream * sd.envelope(t, n / float(fps), land), reach, gd["xyz"])
                 im, cov, dep = sp.render(gf, cam, W, H, float(fov), near, bg, float(splat_size),
                                          mm.throw_exception_if_processing_interrupted, level)
                 out[f].copy_(im)

@@ -420,5 +420,35 @@ check("sound amounts: missing / broken = default, clamped", ss.amounts_of(None) 
 dsh = ss.depth_share(torch.tensor([[0.0, 0, 1], [0, 0, 5], [0, 0, 9]]))
 check("sound depth: near 0 ... far 1", float(dsh[0]) < 0.05 and float(dsh[-1]) > 0.95, f"{dsh.tolist()}")
 
+# ---- the dream: flocks of splats drift on swirls
+_sd_spec = importlib.util.spec_from_file_location("kk_splat_dream", os.path.join(ROOT, "kubakub", "splat_dream.py"))
+sd = importlib.util.module_from_spec(_sd_spec)
+_sd_spec.loader.exec_module(sd)
+rs = np.random.default_rng(5)
+place = torch.tensor(rs.uniform(-3, 3, (20000, 3)) + [0, 0, 6], dtype=torch.float32)
+gd = {"xyz": place, "scale": torch.full((20000, 3), 0.02), "opacity": torch.ones(20000)}
+moved = {a: torch.linalg.vector_norm(sd.apply(gd, 1.3, a, 6.0)["xyz"][:20000] - place, dim=1) for a in (0.3, 0.6, 1.0)}
+check("dream 0: the splat as it is", sd.apply(gd, 1.3, 0.0, 6.0) is gd)
+check("dream: a larger amount moves more; at 0.3 much of the place stays", moved[0.3].mean() < moved[0.6].mean() < moved[1.0].mean()
+      and float((moved[0.3] < 0.01).float().mean()) > 0.3, f"mean {[round(float(m.mean()), 3) for m in moved.values()]}, still at 0.3: {float((moved[0.3] < 0.01).float().mean()):.2f}")
+a0, a1 = (sd.apply(gd, t, 1.0, 6.0)["xyz"] for t in (1.3, 1.34))
+check("dream: no jumps from frame to frame", float(torch.linalg.vector_norm(a1 - a0, dim=1).max()) < 0.25, f"{float(torch.linalg.vector_norm(a1 - a0, dim=1).max()):.3f} of 6")
+check("dream: the same on every scale", torch.allclose(sd.apply({"xyz": place * 50, "scale": gd["scale"], "opacity": gd["opacity"]}, 1.3, 1.0, 300.0)["xyz"] / 50, sd.apply(gd, 1.3, 1.0, 6.0)["xyz"], atol=2e-2))
+px = torch.tensor(rs.uniform(-4, 4, (500, 3)), dtype=torch.float64)
+div = sum((sd.swirl(px + torch.eye(3, dtype=torch.float64)[i] * 1e-4, 0.7)[:, i] - sd.swirl(px - torch.eye(3, dtype=torch.float64)[i] * 1e-4, 0.7)[:, i]) / 2e-4 for i in range(3))
+check("dream: the swirls have no sources (the splats do not bunch up)", float(div.abs().max()) < 2e-3, f"{float(div.abs().max()):.1e}")
+part = float((sd.strays(place / (sd.SWIRL * 6)) > 0.5).float().mean())
+both = sd.apply(gd, 1.3, 1.0, 6.0)
+check("dream: the strays are extra copies that fly further, so the wall keeps its splats", len(both["xyz"]) > 20000 and len({len(v) for v in both.values()}) == 1
+      and torch.equal(both["opacity"][:20000], gd["opacity"]) and bool((both["scale"][20000:] <= gd["scale"][0, 0]).all()))
+check("dream: a splat that also hears a song keeps its own swirl", torch.allclose(sd.apply({**gd, "xyz": place + 0.1}, 1.3, 1.0, 6.0, place)["xyz"], both["xyz"] + 0.1, atol=1e-4))
+check("dream: the strays are a few of them", 0.02 < part < 0.2, f"{part:.3f}")
+env = [sd.envelope(t, 6.0, "start and end") for t in (0, 0.2, 3.0, 5.9, 6.0)]
+check("dream: everything is in its place when the film lands", env[0] == env[1] == env[3] == env[4] == 0 and env[2] == 1
+      and sd.envelope(0, 6.0) == 1 and sd.envelope(6.0, 6.0, "start") == 1, f"{env}")
+js = open(os.path.join(ROOT, "web", "kubakub_splat.js"), encoding="utf-8").read()
+check("dream: the live view has the same numbers of waves and steps",
+      f"WAVES = {len(sd.WAVES)}, FLOW = {sd.FLOW}, STEPS = {sd.STEPS};" in js)
+
 print("FAILED: " + ", ".join(FAILED) if FAILED else "all splat tests passed")
 sys.exit(1 if FAILED else 0)

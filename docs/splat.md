@@ -203,6 +203,7 @@ that change with the direction.
 | `motion` | the node's own flight when no view is saved: `ahead` slowly forwards, `wiggle` a small step to each side and back, `turn left` / `turn right` stands and turns, `orbit left` / `orbit right` goes around what is ahead, `rise` goes up and looks down at it. Saved views or a recording are flown instead (the report says so) |
 | `land_on_photo` | a splat from **kubakub splatter** made from a photo: the film starts (`start`), ends (`end`) or starts and ends (`start and end`) exactly on that photo, see below |
 | `photo` | with `land_on_photo`: the photo at full size, to land on it sharp; not connected, the smaller picture the splat was made from |
+| `dream` | flocks of splats drift on slow swirls, 0 = off, see [below](#the-splat-dreams) |
 | `audio`, `sound` | a song the splat hears, see below |
 | `regions` | with a sound: regions on the photo, each group with its own voice, see below |
 
@@ -243,6 +244,18 @@ the splats pop out towards you, grow and light up with it, and the highs make a 
   the splats outside every region stay calm. The report says which group hears what.
 - Grown parts of a splat lie outside the photo, so they stay calm with regions.
 - The live view on the node does not play it yet; the render does.
+
+## The splat dreams
+
+**dream** (0 to 1) lets the place come loose: whole flocks of splats drift on slow swirls and settle again, walls bend, and
+single splats fly off them like dust. 0 is off, 0.3 moves a few flocks, 1 lets the whole place float.
+
+- The live view plays it: press **play** or drag the slider.
+- With `land_on_photo` the dream is gone while the film lands, so the first or last frame still is the photo: the wall
+  comes loose, dreams, and is a wall again.
+- It works together with a sound: the splats drift and hear the song.
+- It also opens the place: at high values holes show behind walls and beside the photo's edge. Use `background`, or a
+  lower value.
 
 ## How it draws
 
