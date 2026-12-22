@@ -4,6 +4,14 @@ Newest first. The numbered versions (0.1.1 and later) are the published ones, wr
 The dated entries below them are working notes from before the first release: file names and node names in them
 may have changed since.
 
+## Unreleased
+
+- **kubakub motion guide, too few steps:** a speed LoRA has only a few steps, most of them at high noise. Starting from
+  a guide skips those: a 3-step H3 LoRA at repaint 0.85 was left with one step, and details turned to mush without a
+  word. The report and the console now warn and say what to change.
+- **kubakub motion guide, second stage for MiniMax H3:** connect the MiniMax H3 latent upscaler to `upscale_model`. An
+  upscaler of the other model family is left out, with a note in the report.
+
 ## 0.7.7 (2026-12-13)
 
 New:

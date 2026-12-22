@@ -100,6 +100,20 @@ def part_family(obj):
     return None
 
 
+def upscaler_family(obj):
+    """'h3' / 'ltx' for a loaded latent upscale model (core's LatentUpscaleModelLoader), None when it cannot tell."""
+    f = getattr(obj, "video_family", None)
+    if f:
+        return f
+    for o in (getattr(obj, "model", None), obj):
+        mod = type(o).__module__.lower()
+        if ".minimax." in mod:
+            return "h3"
+        if ".lightricks." in mod:
+            return "ltx"
+    return None
+
+
 def check_set(model_family, **parts):
     """Raise a plain error when a connected VAE / text encoder is from the other model family."""
     if model_family is None:

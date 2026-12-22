@@ -166,7 +166,7 @@ class _H3Ops(_LtxOps):
     """The same steps for MiniMax H3 (core comfy_extras/nodes_minimax_h3.py): the AV latent is a NestedTensor
     (video [1, 24, T, H/16, W/16], audio [1, 32, 2, T40]); core's sampler takes a nested noise mask, so the regions
     are held the same way as with LTX. fl2va gets the still as its first (and with a loop last) keyframe, ref2va as
-    <Picture 1>. No latent upscaler exists for H3."""
+    <Picture 1>. The second stage takes core's H3 latent upscaler (used by the motion guide)."""
 
     family = "h3"
 
@@ -235,7 +235,9 @@ class _H3Ops(_LtxOps):
         return {"samples": streams[0]}, {"samples": streams[1]}
 
     def upsample(self, video, upscale_model, vae):
-        raise ValueError("there is no latent upscaler for MiniMax H3")
+        from comfy_extras import nodes_minimax_h3 as h3
+        h, w = video["samples"].shape[-2:]                # H/16, W/16: twice that
+        return h3.MiniMaxH3LatentUpscaleWithModel.execute(upscale_model, video, w * 32, h * 32).args[0]
 
     def decode(self, vae, video):
         import nodes

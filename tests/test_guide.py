@@ -103,6 +103,56 @@ def test_node_two_stages_and_sound():
     return f"stage 1 {shape1[4] * 32}x{shape1[3] * 32}, stage 2 twice that, the sound held"
 
 
+def test_too_few_steps_warns():
+    tao = (1.0, 0.961165, 0.853333, 0.0)                    # the TaoMate 3-step LoRA
+    assert "only 1 sampling step " in vd.few_steps_note(vd.guide_sigmas(0.85, tao))
+    assert "only 2 sampling steps " in vd.few_steps_note(vd.guide_sigmas(0.91, tao))
+    assert vd.few_steps_note(vd.guide_sigmas(1.0, tao)) == "", "the LoRA's whole schedule is fine"
+    for r in (0.5, 0.725, 0.85, 0.91, 1.0):
+        assert vd.few_steps_note(vd.guide_sigmas(r)) == "", f"distilled LTX at {r}"
+
+    setup = ng.nv.model_setup
+
+    def few(*a, **k):
+        fam, prof, ops = setup(*a, **k)
+        return fam, dict(prof, sigmas=list(tao)), ops
+    ng.nv.model_setup = few
+    try:
+        report = _run(_Ops(), guide=torch.rand(9, 64, 96, 3), repaint=0.85)[3]
+    finally:
+        ng.nv.model_setup = setup
+    assert report.splitlines()[1].startswith("WARNING: only 1 sampling step"), report
+    return "1 step at 0.85 and 2 at 0.91 warn; a full schedule and distilled LTX do not"
+
+
+def test_h3_second_stage():
+    from test_video_models import _H3Stub, _Model
+
+    class H3(_H3Stub):
+        def sample(self, model, guider, seed, sigmas, video, audio, sampler_name="res_multistep"):
+            self.sizes = getattr(self, "sizes", []) + [tuple(video["samples"].shape[-2:])]
+            video = dict(video, noise_mask=torch.zeros(1))
+            return super().sample(model, guider, seed, sigmas, video, audio, sampler_name)
+
+    def go(family):
+        parts = {k: _Model(k) for k in MODELS}
+        parts["model"].video_family = "h3"
+        parts["upscale_model"].video_family = family
+        parts.pop("enhance_clip")
+        nv._H3_OPS = H3()
+        try:
+            out = _run(_Ops(), guide=torch.rand(12, 96, 160, 3), **parts)
+            return nv._H3_OPS, out
+        finally:
+            nv._H3_OPS = nv._H3Ops()
+    ops, out = go("h3")
+    (h1, w1), (h2, w2) = ops.sizes
+    assert (h2, w2) == (2 * h1, 2 * w1) and "two stages" in out[3] and out[0].shape[0] == 12, out[3]
+    ops, out = go("ltx")
+    assert len(ops.sizes) == 1 and "one stage" in out[3] and "not a MiniMax H3 latent upscaler" in out[3], out[3]
+    return "H3 with its upscaler: two stages at twice the size; an LTX upscaler is left out with a note"
+
+
 def test_node_sample_and_limits():
     ops = _Ops()
     frames, _, _, report = _run(ops)

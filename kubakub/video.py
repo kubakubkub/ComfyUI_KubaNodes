@@ -216,6 +216,17 @@ def guide_sigmas(repaint: float, base=GUIDE_SIGMAS) -> list:
     return [r] + [s for s in base if s < r - 0.02]
 
 
+def few_steps_note(sigmas, what="") -> str:
+    """A warning when a stage that starts from a guide has too few steps to draw anything new ('' = enough). A speed
+    LoRA has its steps at the high noise levels, so starting below them skips them: a 3-step LoRA from 0.85 is one step."""
+    n = len(sigmas) - 1
+    if not ((n == 1 and sigmas[0] > 0.5) or (n == 2 and sigmas[0] > 0.8)):
+        return ""
+    return (f"WARNING: only {n} sampling step{'s' if n > 1 else ''} from {sigmas[0]:g}{what}: too few, details turn soft or into "
+            f"mush. The speed LoRA's other steps lie above 'repaint'. Use a LoRA with more steps (8 for example) and "
+            f"raise 'steps', or take a distilled LTX")
+
+
 def guide_size(w: int, h: int, megapixels: float) -> tuple:
     """The LTX size (multiples of 32) for a guide of w x h at about `megapixels`: of the grid sizes around it, the
     one closest to the guide's own shape (the guide is scaled to it, so the less it is stretched the better)."""
