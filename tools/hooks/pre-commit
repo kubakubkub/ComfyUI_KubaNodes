@@ -1,0 +1,8 @@
+#!/bin/sh
+# privacy check on what this commit contains (tests/check_private.py); never bypass with --no-verify
+ROOT="$(git rev-parse --show-toplevel)"
+MAIN="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+for PY in "$ROOT/../../../python_embeded/python.exe" "$MAIN/../../../python_embeded/python.exe" python3 python; do
+  "$PY" -c "" 2>/dev/null && break
+done
+"$PY" "$ROOT/tests/check_private.py" --staged || { echo "commit blocked by the privacy check"; exit 1; }

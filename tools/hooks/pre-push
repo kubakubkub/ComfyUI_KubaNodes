@@ -1,0 +1,18 @@
+#!/bin/sh
+# privacy check on every commit a push sends (files and messages); a local backup branch must never be pushed
+ROOT="$(git rev-parse --show-toplevel)"
+MAIN="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+for PY in "$ROOT/../../../python_embeded/python.exe" "$MAIN/../../../python_embeded/python.exe" python3 python; do
+  "$PY" -c "" 2>/dev/null && break
+done
+# the version being pushed must be in the README's "What's new" and have a dated changelog entry
+"$PY" "$ROOT/tests/check_release.py" || { echo "push blocked by the release check"; exit 1; }
+while read lref lsha rref rsha; do
+  case "$lref" in refs/heads/backup*|refs/heads/private*) echo "push blocked: $lref is a local-only branch"; exit 1;; esac
+  case "$lsha" in *[!0]*) ;; *) continue;; esac          # all zeros: a branch is deleted, nothing is sent
+  case "$rsha" in
+    *[!0]*) "$PY" "$ROOT/tests/check_private.py" --pushed "$rsha..$lsha" ;;
+    *) "$PY" "$ROOT/tests/check_private.py" --pushed "$lsha" --not "--remotes=$1" ;;     # a new branch
+  esac || { echo "push blocked by the privacy check"; exit 1; }
+done
+exit 0

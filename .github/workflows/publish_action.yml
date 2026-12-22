@@ -11,7 +11,30 @@ on:
       - "pyproject.toml"
 
 jobs:
+  checks:
+    name: Checks before publishing
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Version, README and changelog; nothing private in the files
+        run: |
+          python3 tests/check_release.py
+          python3 tests/check_private.py
+      - name: Tests that need no ComfyUI, no torch and no GPU
+        run: |
+          python3 -m venv /tmp/checks
+          /tmp/checks/bin/pip install --quiet numpy opencv-python-headless pillow
+          for t in check_private plan post project projmask release_checks; do
+            echo "== test_$t"
+            /tmp/checks/bin/python "tests/test_$t.py"
+          done
   publish-node:
+    needs: checks
     name: Publish Custom Node to registry
     runs-on: ubuntu-latest
     # never from a private repository: publishing uploads the pack's files to the public registry
