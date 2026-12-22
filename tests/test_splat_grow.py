@@ -314,8 +314,10 @@ try:
         sc, _, _ = sg.train(tuned, n1, ph, [rec], dev, steps=6, seed=8)
 finally:
     sg.BAND = band0
-check("seed: the same seed trains the same, another one not", torch.equal(sa["xyz"], sb["xyz"]) and torch.equal(sa["sh"], sb["sh"])
-      and not torch.equal(sa["sh"], sc["sh"]))
+# (up to rounding: threads and the card add the pixels up in another order each time, about 1e-6)
+apart = lambda a, b: max(float((a[k].float() - b[k].float()).abs().max()) for k in ("xyz", "sh"))  # noqa: E731
+check("seed: the same seed trains the same, another one not", apart(sa, sb) < 1e-4 and apart(sa, sc) > 1e-2,
+      f"same seed {apart(sa, sb):.1e}, another seed {apart(sa, sc):.1e}")
 blob = sp.packed(np.array([[0.0, 0.0, 0.3 * middle]], np.float32), np.full((1, 3), 0.2 * middle, np.float32),
                  np.array([[1.0, 0.0, 0.0, 0.0]], np.float32), 0.95, np.array([[1.0, 0.0, 1.0]], np.float32))
 gb = {k: torch.cat([tuned[k][:n1].float(), blob[k].float(), tuned[k][n1:].float()]) for k in tuned}
