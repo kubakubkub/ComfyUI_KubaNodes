@@ -185,9 +185,8 @@ console.log(JSON.stringify({ grown: V.cases.map(([v, m]) => Array.from(heightGro
         check(f"window twin: {len(SHADES)} lit reliefs agree per pixel (blur, slope, light)", worst < 2e-4, f"worst {worst}")
         check("window twin: the lists and defaults are the render's", JS["lists"][0] == list(ha.GROWS[:3]) and JS["lists"][1] == list(ha.LOOKS)
               and rd.parse(doc({}))["layers"][0]["height"] == JS["lists"][2], f"{JS['lists']}")
-    check("window: the height is read, kept and drawn (the places that copy a layer know it)",
-          all(js.count(s) >= n for s, n in (("height: L.height ? { ...L.height } : undefined", 2), ("height: s.height ? { ...s.height } : undefined", 1),
-                                           ('"light_react", "height", "motion"]', 1), ("this.applyHeight(lc, L, R)", 1), ("if (L.height) c.height", 1))))
+    from kubakub.director.doc import LAYER_KEYS         # = the window's list of what it saves, copies and undoes (test_director_doc.py)
+    check("window: the height is read, kept and drawn", "height" in LAYER_KEYS and "this.applyHeight(lc, L, R)" in js)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("\nALL PASSED" if not failures else f"\n{len(failures)} FAILED: {failures}")

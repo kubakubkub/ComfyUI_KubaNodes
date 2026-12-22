@@ -7,7 +7,8 @@
 // #a187b7 selection), like the director window.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { DRAG_MIME, kindOf, sourceURL, sourceFromView, uploadSource, h } from "./kubakub_media.js";
+import { DRAG_MIME, kindOf, sourceURL, sourceFromView, uploadSource, packVersion, h } from "./kubakub_media.js";
+import { segOf, srcTime, heldAt, checkVersion } from "./kubakub_doc.js";
 
 const HERE = new URL(".", import.meta.url).href;
 const ORANGE = "#f18a58", LAV = "#a187b7";
@@ -31,6 +32,7 @@ export function newDoc() {
 }
 export function migrate(d) {                         // an older / partial document -> the current one (in place)
   if (!d || typeof d !== "object") return newDoc();
+  checkVersion(d, "this show");                      // settings this version does not know stay in it as they are
   const n = newDoc();
   d.version = 1;
   d.duration = clamp(+d.duration || n.duration, 0.5, 3600);
@@ -55,22 +57,7 @@ export function migrate(d) {                         // an older / partial docum
   return d;
 }
 
-// one segment, normalised exactly like mediaSegs() in kubakub_director.js / media.segments() in Python
-export function segOf(c, dur) {
-  const num = (k, d) => (typeof c?.[k] === "number" && Number.isFinite(c[k]) ? c[k] : d);
-  const D = +dur || 0, tin = D ? Math.min(Math.max(num("in", 0), 0), Math.max(0, D - 1e-3)) : Math.max(num("in", 0), 0);
-  let tout = num("out", -1); if (tout <= tin || (D && tout > D)) tout = D;
-  const speed = clamp(num("speed", 1), 0.01, 100), natural = Math.max(1e-3, (tout - tin) / speed), len = num("length", -1);
-  return { start: num("start", 0), in: tin, out: tout, speed, natural, length: len <= 0 ? natural : len,
-    fill: c?.fill === "loop" ? "loop" : "hold", reverse: !!c?.reverse };
-}
-// seconds into the file at timeline time t (= media.source_time for one segment), or null outside it
-export function srcTime(s, t) {
-  if (!(s.start - 1e-9 <= t && t < s.start + s.length - 1e-9)) return null;
-  let local = (t - s.start) * s.speed; const span = s.out - s.in;
-  if (local >= span) local = s.fill === "loop" && span > 1e-9 ? local % span : span;
-  return s.reverse ? Math.max(s.in, s.out - local - 1e-6) : s.in + local;
-}
+// a clip runs in time as a video layer of the director does: segOf / srcTime in kubakub_doc.js
 // a director block: `in` seconds into the director's own timeline, `length` (-1 = to its end)
 export function dirSpan(it, dirDur, fps) {
   const tin = Math.max(0, +it.in || 0), natural = Math.max(1 / fps, (+dirDur || 10) - tin);
@@ -248,8 +235,10 @@ class Store {
   bind(graph) {
     const extra = graph?.extra; if (!extra) return false;
     const saved = extra[KEY];
-    if (extra === this.extra && (!saved || saved === this.doc)) return false;
-    this.extra = extra; this.doc = saved ? migrate(saved) : newDoc(); if (saved) extra[KEY] = this.doc;
+    if (extra === this.extra && (!saved || saved === this.doc || saved === this.newer)) return false;
+    this.extra = extra; this.newer = this.newerNote = null;
+    try { this.doc = saved ? migrate(saved) : newDoc(); if (saved) extra[KEY] = this.doc; }
+    catch (e) { this.doc = newDoc(); this.newer = saved; this.newerNote = e.message; }        // a later format: shown empty, never written
     if (!saved) {                                   // a first look: the directors one after another on v1
       let t = 0; const v1 = this.doc.tracks[this.doc.tracks.length - 1];
       for (const n of nodesOf("KUBA_Director")) {
@@ -260,7 +249,11 @@ class Store {
     this.undoS = []; this.redoS = []; this.sel.clear(); this.time = clamp(this.time, 0, this.doc.duration);
     this.emit("bind"); return true;
   }
-  persist() { if (this.extra) this.extra[KEY] = this.doc; markChanged(); }
+  persist() {
+    if (this.newer) { this.emit("newer"); return; }  // the saved show stays as it is
+    if (this.version) this.doc.made_with = this.version;
+    if (this.extra) this.extra[KEY] = this.doc; markChanged();
+  }
   edit(fn) { const b = JSON.stringify(this.doc); fn(this.doc); this.commit(b); }
   begin() { this.before = JSON.stringify(this.doc); }
   moved() { this.emit("drag"); }
@@ -648,7 +641,7 @@ class Timeline {
     ctx.fillStyle = muted ? "rgba(0,0,0,.25)" : "rgba(0,0,0,.42)";
     for (let x = a; x < b; x++) {
       const ts = srcTime(seg, this.xt(x + 0.5)); if (ts === null) continue;
-      const k = Math.min(w.peaks.length - 1, Math.max(0, Math.floor(ts * w.rate))), v = w.peaks[k] * (seg.fill === "hold" && ts >= seg.out - 1e-6 ? 0 : 1);
+      const k = Math.min(w.peaks.length - 1, Math.max(0, Math.floor(ts * w.rate))), v = w.peaks[k] * (heldAt(seg, this.xt(x + 0.5)) ? 0 : 1);
       const hgt = Math.max(1, v * band); ctx.fillRect(x, mid - hgt / 2, 1, hgt);
     }
   }
@@ -688,7 +681,9 @@ class Panel {
     this.preview = new Preview(this.store, this.cache); this.tl = new Timeline(this.store, this);
     this.tab = "directors"; this.outputs = null; this.outTotal = 0; this.lastProj = null; this.lastDirs = "";
     this.build();
+    packVersion().then(v => { this.store.version = v; });
     this.store.on(why => {
+      if ((why === "bind" || why === "newer") && this.store.newer) this.status(this.store.newerNote, 60000);
       this.tl.dirty = true; this.preview.dirty = true;
       if (why === "bind") { this.preview.pause(); this.cache.retry(); for (const m of this.store.doc.media) this.cache.ensure(m)?.catch?.(() => {}); requestAnimationFrame(() => this.tl.fit()); }
       if (why !== "time") this.side(why);
@@ -813,7 +808,7 @@ class Panel {
     this.status(n || open.length ? `${n ? `${n} director${n > 1 ? "s" : ""} now at ${fps} fps` : ""}${open.length ? `${n ? " · " : ""}close ${open.join(", ")} and match it there` : ""}` : "");
     this.tl.dirty = true;
   }
-  status(t) { this.statusL.textContent = t || ""; clearTimeout(this.stT); if (t) this.stT = setTimeout(() => (this.statusL.textContent = ""), 6000); }
+  status(t, ms = 6000) { this.statusL.textContent = this.statusL.title = t || ""; clearTimeout(this.stT); if (t) this.stT = setTimeout(() => (this.statusL.textContent = this.statusL.title = ""), ms); }
   bar() {
     const d = this.store.doc, pn = projectNode(), pv = pn && projectValues(pn);
     this.playB.textContent = this.preview.playing ? "pause" : "play";

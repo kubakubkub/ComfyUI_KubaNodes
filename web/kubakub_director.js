@@ -6,7 +6,8 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { pickShader, shaderPresets } from "./kubakub_shader.js";
 import { RATIOS as CROP_RATIOS, ratioValue, fitRatio, dragBox, ratioName } from "./kubakub_crop.js";
-import { DRAG_MIME, kindOf, fileName, sourceURL, uploadSource } from "./kubakub_media.js";
+import { DRAG_MIME, kindOf, fileName, sourceURL, uploadSource, packVersion } from "./kubakub_media.js";
+import { DOC_VERSION, copyLayer, readLayer, saveLayer, readTimeline, extraOf, nextUid, deep, checkVersion, unknownNote, mediaSegs, mediaTime } from "./kubakub_doc.js";
 
 const HERE = new URL(".", import.meta.url).href;
 const OPS = { normal: "source-over", multiply: "multiply", screen: "screen", overlay: "overlay", darken: "darken",
@@ -652,7 +653,8 @@ function analyzeBeats(x, sr) {
     period = (sw * skf - sk * sf) / d; ph = (sf - period * sk) / sw;
   }
   ph = ((ph % period) + period) % period;
-  return { bpm: Math.round(60000 / period) / 10, phase: Math.round(ph) / 100, confidence: best > 0 ? Math.min(1, best / (ac(0) || 1) * 4) : 0 };
+  const rate = sr / hop;                             // 100.2 at 11025 Hz: counted as 100 the grid runs 0.1 s a minute late
+  return { bpm: Math.round(600 * rate / period) / 10, phase: Math.round(ph / rate * 100) / 100, confidence: best > 0 ? Math.min(1, best / (ac(0) || 1) * 4) : 0 };
 }
 function beatTimes(beat, offset, duration) {         // beats in timeline time (the file starts `offset` s before 0)
   if (!beat?.bpm) return [];
@@ -915,33 +917,12 @@ const isVideoName = n => VIDEO_RE.test(String(n || ""));
 // and drops are its own, the window leaves them alone
 const foreign = e => !!e.target?.closest?.("[data-kk-own-events]");
 const isVideo = L => L?.kind === "image" && /^(file|path):/.test(L.source || "") && isVideoName(L.source);   // path: = linked from disk
-function mediaSegs(media, dur) {                    // = media.segments(): normalised, sorted by start
-  const num = (s, k, d) => (typeof s?.[k] === "number" && Number.isFinite(s[k]) ? s[k] : d);
-  const raw = Array.isArray(media?.segments) && media.segments.length ? media.segments : [{}];
-  return raw.filter(s => s && typeof s === "object").map((s, i) => {
-    const D = +dur || 0, tin = D ? Math.min(Math.max(num(s, "in", 0), 0), Math.max(0, D - 1e-3)) : Math.max(num(s, "in", 0), 0);
-    let tout = num(s, "out", -1); if (tout <= tin || (D && tout > D)) tout = D;
-    const speed = Math.min(Math.max(num(s, "speed", 1), 0.01), 100), natural = Math.max(1e-3, (tout - tin) / speed), len = num(s, "length", -1);
-    return { i, start: num(s, "start", 0), in: tin, out: tout, speed, natural, length: len <= 0 ? natural : len, fill: s.fill === "loop" ? "loop" : "hold", reverse: !!s.reverse };
-  }).sort((a, b) => a.start - b.start);
-}
-function mediaTime(segs, t) {                       // = media.source_time(): [segment, seconds into the file, held] or null
-  for (let k = segs.length - 1; k >= 0; k--) {
-    const s = segs[k];
-    if (s.start - 1e-9 <= t && t < s.start + s.length - 1e-9) {
-      let local = (t - s.start) * s.speed; const span = s.out - s.in, over = local >= span, loop = s.fill === "loop" && span > 1e-9;
-      if (over) local = loop ? local % span : span;
-      return [s, s.reverse ? Math.max(s.in, s.out - local - 1e-6) : s.in + local, over && !loop];     // = media.source_time
-    }
-  }
-  return null;
-}
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const slug = s => String(s).replace(/[^\w.+\-]+/g, "_").replace(/^_+|_+$/g, "") || "layer";
-function note(text) {
+function note(text, ms = 3200) {
   injectStyle();
   const d = document.createElement("div"); d.className = "kkd-note"; d.textContent = text; document.body.appendChild(d);
-  setTimeout(() => d.remove(), 3200);
+  setTimeout(() => d.remove(), ms);
 }
 async function contentName(blob, prefix) {       // same pixels -> same name; different workflows never clash
   const buf = new Uint8Array(await blob.arrayBuffer());
@@ -1216,8 +1197,7 @@ class Director {
         ${b.type === "pulse" && (b.trigger || "beats") !== "every" && (b.trigger === "markers" ? !this.tl.markers?.length : !this.tl.beat?.bpm) ? `<div class="kkd-lstatus">${b.trigger === "markers" ? "no markers yet (M in the timeline)" : "no beats yet: load a sound (♪ audio) or set the tempo"}</div>` : ""}</div>`).join("");
   }
   layerAt(L, t) {                                    // a copy of the layer with its keys and behaviours at time t (for delayed repeats)
-    const c = { ...L, fx: L.fx ? { ...L.fx } : undefined, shape: L.shape ? { ...L.shape } : undefined, adjust: L.adjust ? { ...L.adjust } : undefined,
-      light_react: L.light_react ? { ...L.light_react } : undefined, height: L.height ? { ...L.height } : undefined, mask: L.mask ? { ...L.mask } : undefined };
+    const c = copyLayer(L, true);
     const loops = loopModes(L.motion || []), keyed = new Set();
     for (const [p, keys] of Object.entries(L.anim || {})) if (keys.length) { const v = keyedValue(keys, t, loops[p]); if (v !== undefined) { pathSet(c, p, v); keyed.add(p); } }
     for (const p of Object.keys(L._rest || {})) if (!keyed.has(p)) pathSet(c, p, this.restOf(L, p));
@@ -1229,7 +1209,7 @@ class Director {
     const rb = (L.kind === "image" || L.kind === "shape") ? repeatOf(L.motion) : null; if (!rb) return [L];
     const out = [L], delay = mNum(rb, "delay", 0), motion = (L.motion || []).filter(b => b.type !== "repeat");
     for (let k = 1; k < repeatCount(rb); k++) {
-      const c = delay && !L.media ? this.layerAt(L, this.tl.time - k * delay) : { ...L, fx: L.fx ? { ...L.fx } : undefined };
+      const c = delay && !L.media ? this.layerAt(L, this.tl.time - k * delay) : copyLayer(L, true);
       c.id = L.id + "~" + k; c.motion = motion; c._copyOf = L;
       out.push(repeatApply(c, rb, k));
     }
@@ -1268,6 +1248,7 @@ class Director {
     const t = this.tl.time, ms = this.tl.markers.map(m => m.t).sort((a, b) => a - b);
     let a = [...ms].reverse().find(m => m <= t + 1e-6), b = ms.find(m => m > t + 1e-6);
     if (a === undefined || b === undefined || b - a < 0.4) { a = t; b = Math.min(this.tl.duration, t + 3); }
+    this.snap();
     const id = this.newId("c", this.tl.clips);
     this.tl.clips.push({ id, t_start: +a.toFixed(2), t_end: +b.toFixed(2), mode: "keyframes", prompt: "", audio: "", refs: [], raw: false, on: true });
     this.tl.clips.sort((x, y) => x.t_start - y.t_start);
@@ -1282,9 +1263,9 @@ class Director {
       const clipOf = el => C().find(c => c.id === el.closest("[data-cid]")?.dataset.cid);
       P.addEventListener("input", e => {
         const t = e.target, k = t.dataset.h3;
-        if (k) { this.tl.h3[k] = t.value; this.scheduleDraft(); return; }
+        if (k) { this.once(); this.tl.h3[k] = t.value; this.scheduleDraft(); return; }
         const c = clipOf(t), f = t.dataset.cf; if (!c || !f) return;
-        if (f === "prompt" || f === "audio") { c[f] = t.value; this.scheduleDraft(); }
+        if (f === "prompt" || f === "audio") { this.once(); c[f] = t.value; this.scheduleDraft(); }
       });
       P.addEventListener("change", e => {
         const t = e.target;
@@ -1293,7 +1274,8 @@ class Director {
           this.snap(); if (t.checked) m.anchor = true; else delete m.anchor;
           this.scheduleDraft(); this.renderClips(); this.drawTimeline(); return;
         }
-        const c = clipOf(t), f = t.dataset.cf; if (!c || !f) return;
+        const c = clipOf(t), f = t.dataset.cf; if (!c || !f || f === "prompt" || f === "audio") return;
+        this.snap();
         if (f === "t_start" || f === "t_end") { const v = parseFloat(t.value); if (Number.isFinite(v)) c[f] = Math.max(0, Math.min(this.tl.duration, v));
           if (c.t_end < c.t_start + 0.2) c.t_end = Math.min(this.tl.duration, c.t_start + 0.2); this.tl.clips.sort((x, y) => x.t_start - y.t_start); }
         if (f === "mode") c.mode = t.value;
@@ -1305,6 +1287,7 @@ class Director {
         if (t.closest("[data-cadd]")) { const id = this.addClip(); this.renderClips(id); return; }
         const c = clipOf(t); if (!c) return;
         const act = t.closest("[data-cact]")?.dataset.cact; if (!act) return;
+        if (act !== "go") this.snap();
         if (act === "start") c.t_start = +this.tl.time.toFixed(2);
         if (act === "end") c.t_end = +this.tl.time.toFixed(2);
         if (act === "raw") c.raw = !c.raw;
@@ -1392,7 +1375,8 @@ class Director {
         if (!this.tl.beat) {                         // tempo + grid, once per sound (saved with the composition)
           const step = Math.max(1, Math.round(ab.sampleRate / 11025)), x = new Float32Array(Math.floor(ab.length / step));
           for (let i = 0; i < x.length; i++) x[i] = (c0[i * step] + c1[i * step]) / 2;
-          const r2 = analyzeBeats(x, ab.sampleRate / step); if (r2) this.tl.beat = { bpm: r2.bpm, phase: r2.phase };
+          const r2 = analyzeBeats(x, ab.sampleRate / step); if (r2) { this.tl.beat = { bpm: r2.bpm, phase: r2.phase };
+            for (const st of [...this.undo, ...this.redo]) if (st.tl.audio?.file === a.file && !st.tl.beat) st.tl.beat = { ...this.tl.beat }; }   // steps taken while it was read
         }
       } catch (e) { if (stale()) return; console.error("[kubakub director] audio", e); note("could not read the sound: " + e.message); }
     }
@@ -1402,6 +1386,8 @@ class Director {
     this.busy(true, "loading the sound");
     try {
       const name = await upload(file, (file.name || "sound").replace(/[^\w.\-]+/g, "_"), false);
+      if (this.closed) return;
+      this.snap();                                   // one step back: the sound before, with its beats and length
       const mine = this.tl.audio = { file: name, offset: 0, gain: 1 }; this.tl.beat = null;
       await this.loadAudio();
       if (this.tl.audio !== mine || this.closed) { this.busy(false); return; }     // replaced or removed meanwhile
@@ -1623,11 +1609,12 @@ class Director {
       }
       this.inputImgs = {};
       for (const inp of this.m.inputs || []) { this.inputImgs[inp.key] = await loadImage(viewURL(inp.image)); if (this.closed) return; }
+      this.madeWith = await packVersion(); if (this.closed) return;
       const start = await this.pickStart(); if (this.closed) return;
       await this.loadDocument(start); if (this.closed) return;
       if (this.m.audio_in && this.tl.audio?.file !== this.m.audio_in) {   // the sound on the node's audio input is the timeline's sound
         this.tl.audio = { file: this.m.audio_in, offset: 0, gain: this.tl.audio?.gain ?? 1 }; this.tl.beat = null; }
-    } catch (e) { if (this.closed) return; console.error("[kubakub director]", e); note("the director could not load its images: run the workflow once more"); this.close(); return; }
+    } catch (e) { if (this.closed) return; console.error("[kubakub director]", e); note(e.newer ? e.message : "the director could not load its images: run the workflow once more", e.newer ? 12000 : undefined); this.close(); return; }
     this.busy(false); this.ready = true;
     if (this.labels) this.views.regions = this.regionsView();
     this.fillRegionList();
@@ -1640,22 +1627,15 @@ class Director {
     let doc = {};
     if (override) doc = override;
     else { try { doc = JSON.parse(this.widget()?.value || "{}") || {}; } catch { doc = {}; } }
+    checkVersion(doc, "this composition");
+    const odd = unknownNote(doc);                    // kept as they are and saved again, only not shown here
+    if (odd) { console.warn("[kubakub director]", odd); note(odd, 9000); }
     let layers = (Array.isArray(doc.layers) ? doc.layers : []).filter(l => l && typeof l === "object" && !Array.isArray(l));
     if (!layers.some(l => l.kind === "base")) layers.push({ id: "base", name: "base", kind: "base" });
     // inputs that are not in the document yet land on top, at their own size (deleted ones stay deleted)
     this.dismissed = Array.isArray(doc.dismissed) ? doc.dismissed.filter(k => typeof k === "string") : [];
     this.diff = this.diffDefaults(doc.diffusion);
-    const T = doc.timeline || {};
-    this.tl = { duration: Math.max(0.5, Math.min(3600, +T.duration || 10)), fps: Math.max(1, Math.min(120, Math.round(+T.fps || 25))), time: 0 };
-    this.tl.time = Math.max(0, Math.min(this.tl.duration, +T.time || 0));
-    this.tl.markers = (Array.isArray(T.markers) ? T.markers : []).filter(q => q && Number.isFinite(+q.t)).map(q => ({ t: +q.t, name: String(q.name || ""), ...(q.anchor ? { anchor: true } : {}) }));
-    this.tl.audio = T.audio?.file ? { file: String(T.audio.file), offset: +T.audio.offset || 0, gain: Number.isFinite(+T.audio.gain) ? +T.audio.gain : 1 } : null;
-    this.tl.beat = T.beat?.bpm > 0 ? { bpm: +T.beat.bpm, phase: +T.beat.phase || 0 } : null;
-    this.tl.snap = T.snap !== false;
-    this.tl.clips = (Array.isArray(T.clips) ? T.clips : []).filter(c => c && Number.isFinite(+c.t_start) && Number.isFinite(+c.t_end))
-      .map((c, i) => ({ id: String(c.id || 'c' + (i + 1)), t_start: +c.t_start, t_end: +c.t_end, mode: c.mode === 'reference' ? 'reference' : 'keyframes',
-        prompt: String(c.prompt || ''), audio: String(c.audio || ''), refs: Array.isArray(c.refs) ? c.refs.map(String) : [], raw: !!c.raw, on: c.on !== false }));
-    this.tl.h3 = Object.assign({ look: '', camera: '', avoid: '', audio: '' }, T.h3 && typeof T.h3 === 'object' ? T.h3 : {});
+    this.docExtra = extraOf(doc); this.tl = readTimeline(doc.timeline);
     this.pm = Object.assign({ on: false, source: "", invert: false, grow: 0, feather: 0, view: "black" }, doc.projection_mask && typeof doc.projection_mask === "object" ? doc.projection_mask : {});
     this.loadPm();
     const have = new Set([...layers.map(l => l.source), ...this.dismissed]);
@@ -1669,7 +1649,7 @@ class Director {
     this.syncEval();
     if (this.layers.some(L => L.motion?.length)) this.applyTime(this.tl.time);   // behaviours at the restored playhead
     this.syncVideos(false);                          // every video at its frame for the restored playhead
-    this.uid = 1 + Math.max(0, ...this.layers.map(l => +(String(l.id).match(/\d+$/) || [0])[0]));
+    this.uid = Math.max(override ? this.uid : 1, nextUid(this.layers));                   // an undo step may still hold higher ones
     this.sel = Math.max(0, this.layers.findIndex(l => l.kind !== "base"));
   }
   dropDangling() {
@@ -1772,7 +1752,7 @@ class Director {
     } catch { v.volume = Math.min(1, vol); v.muted = false; }
   }
   async hydrate(d) {
-    const L = this.defaults(d);
+    const L = this.defaults(readLayer(d));
     L.source = String(L.source || "");
     if (isVideo(L)) {
       try { await this.attachVideo(L); } catch (e) { console.error("[kubakub director] video", e); L.img = null; L.vinfo = null; L.verr = e.message; }
@@ -1798,10 +1778,8 @@ class Director {
     return L;
   }
   serialize() {
-    const keys = ["id", "name", "kind", "source", "visible", "opacity", "blend", "x", "y", "w", "h", "rotation", "flip_h", "flip_v",
-      "clip", "clip_feather", "holes", "mask", "adjust", "action", "prompt", "denoise", "color", "size", "remove_bg", "light", "anim", "video", "media", "shape", "crop", "fx", "light_react", "height", "motion"];
-    const doc = { version: 1, canvas: [this.W, this.H],
-      layers: this.layers.map(L => { const o = Object.fromEntries(keys.filter(k => L[k] !== undefined).map(k => [k, L[k]]));
+    const doc = { ...(this.docExtra || {}), version: DOC_VERSION, ...(this.madeWith ? { made_with: this.madeWith } : {}), canvas: [this.W, this.H],
+      layers: this.layers.map(L => { const o = saveLayer(L);
         for (const p of Object.keys(L._rest || {})) {                       // saved without the behaviours (the node adds them per frame)
           const top = p.split(".")[0]; if (o[top] && typeof o[top] === "object" && o[top] === L[top]) o[top] = JSON.parse(JSON.stringify(o[top]));
           pathSet(o, p, this.restOf(L, p));
@@ -1845,9 +1823,16 @@ class Director {
   lightKey(L, ignoreQuality) {                        // what the preview depends on: the rig and the glowing layers
     const deps = (L.light.glow || []).filter(g => g.on !== false && String(g.by).startsWith("layer:")).map(g => {
       const q = this.layers?.find(z => z.id === g.by.slice(6));
-      return q ? [q.id, q.source, q.x, q.y, q.w, q.h, q.rotation, q.flip_h, q.flip_v, q.clip, q.ver || 0, stable(this.swapNow()?.[q.id] || "")] : null;
+      return q ? this.pixDeps(q) : null;
     });
     return stable({ light: L.light, deps, cast: this.castDeps(L), q: ignoreQuality ? "" : this.lq });
+  }
+  pixDeps(q) {                                       // everything a layer's own pixels depend on, at the playhead
+    const at = q.vinfo ? mediaTime(this.segsOf(q), this.tl.time) : null, fps = q.vinfo?.fps || 25;
+    const moves = isShader(q) || q.motion?.some(b => b.on !== false && (b.type === "stagger" || b.type === "field" || b.type === "repeat" && mNum(b, "delay", 0)));
+    return [q.id, q.kind, q.source, q.x, q.y, q.w, q.h, q.rotation, q.flip_h, q.flip_v, q.clip, q.clip_feather || 0, q.holes, q.ver || 0, q.img ? 1 : 0, !!q.remove_bg,
+      q.kind === "shape" ? q.color : "", stable(q.shape || ""), stable(q.crop || ""), stable(q.fx || ""), stable(q.height || ""), stable(q.light_react || ""), stable(q.mask || ""),
+      q.vinfo ? (at ? Math.floor(at[1] * fps + 1e-6) : "none") : "", q.motion ? stable(q.motion) : "", moves ? this.tl.time : "", stable(this.swapNow()?.[q.id] || "")];
   }
   castLayers(L) {                                    // indices of what the projector casts (null = the matrix alone)
     const P = L.light.projector; if (!P?.on) return [];
@@ -1858,9 +1843,7 @@ class Director {
   castDeps(L) {
     const idx = this.castLayers(L); if (idx === null) return "matrix"; if (!idx.length) return null;
     return idx.map(i => { const q = this.layers[i];
-      return [q.id, q.kind, q.source, q.visible, q.opacity, q.blend, q.x, q.y, q.w, q.h, q.rotation, q.flip_h, q.flip_v, q.clip, q.clip_feather || 0, q.holes,
-        stable(q.mask), stable(q.adjust), q.ver || 0, q.kind === "light" ? q.imgKey || "" : "", !!q.remove_bg, q.img ? 1 : 0,
-        q.motion ? stable(q.motion) : "", q.motion?.some(b => b.on !== false && (b.type === "stagger" || b.type === "field" || b.type === "repeat" && mNum(b, "delay", 0))) ? this.tl.time : "", stable(this.swapNow()?.[q.id] || "")]; });
+      return [...this.pixDeps(q), q.visible, q.opacity, q.blend, stable(q.adjust), q.kind === "light" ? q.imgKey || "" : ""]; });
   }
   castImage(L) {                                     // the window's own composite of what is cast, as a PNG data URL
     const idx = this.castLayers(L), P = L.light.projector;
@@ -2414,6 +2397,20 @@ class Director {
     } catch (e) { if (tok !== this._pmTok) return; this.pmOut = null; this.pmKey = null; this.pmNote = "mask: " + e.message; }
     this.renderPm?.(); this.draw();
   }
+  maskPixels(i) {                                    // what a layer gives another one as its mask -> a canvas (= render.py own[]: with its
+    const L = this.layers[i], R = this.layerRect(L), f = fxOf(L), lc = this.lc, PW = this.PW, PH = this.PH;   // height, effects and light)
+    const c = this._mskSrc ||= mkCanvas(PW, PH), g = c.getContext("2d");
+    lc.save(); lc.clearRect(0, 0, PW, PH); this.drawContent(lc, L); lc.restore();
+    if (!(isShader(L) && this.shaderInput(L) === "below")) {       // a fill that reads what is under it: only its own shape there
+      const fxf = this.fxFilter(L);
+      if (L.height && L.kind === "image") this.applyHeight(lc, L, R);
+      if (fxf) { const t = this.fxc; t.clearRect(0, 0, PW, PH); t.filter = fxf; t.drawImage(this.lyr, 0, 0); t.filter = "none";
+        lc.save(); lc.clearRect(0, 0, PW, PH); lc.drawImage(this.fxtmp, 0, 0); lc.restore(); }
+      if (f.grain > 0.001 && L.kind !== "light") this.applyGrain(lc, f);
+      if (L.light_react && ["image", "paint", "shape"].includes(L.kind)) this.applyShade(lc, L);
+    }
+    g.clearRect(0, 0, PW, PH); g.drawImage(this.lyr, 0, 0); return c;
+  }
   composite(target = this.comp, only = null, solo = false) {
     // only: the layer indices to draw (the projector's source); solo: one layer as it is, even hidden
     const cc = target.getContext("2d"), lc = this.lc, mc = this.mc, PW = this.PW, PH = this.PH;
@@ -2424,6 +2421,7 @@ class Director {
       for (let ci = copies.length - 1; ci >= 0; ci--) {
       const L = copies[ci], R = this.layerRect(L);
       if (R && (R[2] <= 0 || R[3] <= 0)) continue;   // entirely off the canvas
+      const src = this.maskSource(i), srcPic = src && this.maskPixels(this.layers.indexOf(src));      // before lc is this layer's
       const fxf = this.fxFilter(L), clipped = [];
       const clipTo = g => { if (!R || clipped.includes(g)) return; g.save(); g.beginPath(); g.rect(R[0], R[1], R[2], R[3]); g.clip(); clipped.push(g); };
       // blurs (feather, fx filter) stay full size: the GPU blur depends on its bounds, so the picture stays identical
@@ -2444,12 +2442,10 @@ class Director {
       for (const g of [lc, this.fxc, this.mtc, mc]) clipTo(g);   // grain, shade, mask and the draw: only the box
       const fg = fxOf(L).grain; if (fg > 0.001 && L.kind !== "light") this.applyGrain(lc, fxOf(L));
       if (L.light_react && ["image", "paint", "shape"].includes(L.kind)) this.applyShade(lc, L);
-      const src = this.maskSource(i);
       if (src) {
-        if (L.mask.mode === "brightness") {           // luminance x alpha as alpha, in one GPU filter pass
-          const t = this.mtc; t.save(); t.clearRect(0, 0, PW, PH); this.drawContent(t, src); t.restore();
-          mc.save(); mc.clearRect(0, 0, PW, PH); mc.filter = "url(#kkdLumA)"; mc.drawImage(this.mtmp, 0, 0); mc.restore();
-        } else { mc.save(); mc.clearRect(0, 0, PW, PH); this.drawContent(mc, src); mc.restore(); }
+        mc.save(); mc.clearRect(0, 0, PW, PH);
+        if (L.mask.mode === "brightness") mc.filter = "url(#kkdLumA)";       // luminance x alpha as alpha, in one GPU filter pass
+        mc.drawImage(srcPic, 0, 0); mc.restore();
         lc.save(); lc.globalCompositeOperation = L.mask.invert ? "destination-out" : "destination-in"; lc.drawImage(this.msk, 0, 0); lc.restore();
       }
       cc.save(); cc.globalAlpha = solo ? 1 : L.opacity; cc.globalCompositeOperation = solo ? "source-over" : OPS[L.blend] || "source-over";
@@ -3250,40 +3246,32 @@ class Director {
     return L._pix;
   }
   state() {
-    return { layers: this.layers.map(L => ({ ...L, mask: { ...L.mask }, adjust: { ...L.adjust }, light: L.light ? JSON.parse(JSON.stringify(L.light)) : undefined,
-      shape: L.shape ? JSON.parse(JSON.stringify(L.shape)) : undefined, fx: L.fx ? { ...L.fx } : undefined, light_react: L.light_react ? { ...L.light_react } : undefined, height: L.height ? { ...L.height } : undefined,
-      anim: L.anim ? JSON.parse(JSON.stringify(L.anim)) : undefined, video: L.video ? { ...L.video } : undefined,
-      media: L.media ? JSON.parse(JSON.stringify(L.media)) : undefined, motion: L.motion ? JSON.parse(JSON.stringify(L.motion)) : undefined,
-      _rest: L._rest ? { ...L._rest } : undefined, _applied: L._applied ? { ...L._applied } : undefined, _off: L._off ? { ...L._off } : undefined,
-      pix: L.kind === "paint" ? this.paintPix(L) : null })), dismissed: [...this.dismissed],
-      tl: { duration: this.tl.duration, fps: this.tl.fps, markers: JSON.parse(JSON.stringify(this.tl.markers || [])) }, pm: { ...this.pm } };
+    const { time, ...tl } = this.tl;
+    return { layers: this.layers.map(L => ({ ...copyLayer(L), pix: L.kind === "paint" ? this.paintPix(L) : null })), dismissed: [...this.dismissed],
+      tl: deep(tl), pm: { ...this.pm }, diff: deep(this.diff), docExtra: this.docExtra, savedName: this.savedName };
   }
   restore(st) {
     const old = this.layers;
-    this.dismissed = [...st.dismissed];
-    if (st.pm) { const same = stable(st.pm) === stable(this.pm); this.pm = { ...st.pm }; if (!same) this.loadPm(); }
-    if (st.tl) { Object.assign(this.tl, { duration: st.tl.duration, fps: st.tl.fps, markers: JSON.parse(JSON.stringify(st.tl.markers)) });
-      this.tlMark = null; this.tl.time = Math.min(this.tl.time, this.tl.duration); this.fillTl?.(); }
-    this.layers = st.layers.map(s => { const L = { ...s, mask: { ...s.mask }, adjust: { ...s.adjust }, light: s.light ? JSON.parse(JSON.stringify(s.light)) : undefined,
-      shape: s.shape ? JSON.parse(JSON.stringify(s.shape)) : undefined, fx: s.fx ? { ...s.fx } : undefined, light_react: s.light_react ? { ...s.light_react } : undefined, height: s.height ? { ...s.height } : undefined,
-      anim: s.anim ? JSON.parse(JSON.stringify(s.anim)) : undefined, video: s.video ? { ...s.video } : undefined,
-      media: s.media ? JSON.parse(JSON.stringify(s.media)) : undefined, motion: s.motion ? JSON.parse(JSON.stringify(s.motion)) : undefined,
-      _rest: s._rest ? { ...s._rest } : undefined, _applied: s._applied ? { ...s._applied } : undefined, _off: s._off ? { ...s._off } : undefined };
-      for (const k of ["motion", "_rest", "_applied", "_off"]) if (L[k] === undefined) delete L[k];
+    this.dismissed = [...st.dismissed]; this.diff = deep(st.diff); this.docExtra = st.docExtra; this.savedName = st.savedName;
+    { const same = stable(st.pm) === stable(this.pm); this.pm = { ...st.pm }; if (!same) this.loadPm(); }
+    const was = this.tl.audio, tl = deep(st.tl), sameSound = (was?.file || "") === (tl.audio?.file || "");
+    if (was && tl.audio && sameSound) tl.audio = Object.assign(was, tl.audio);      // the sound being read stays the one it belongs to
+    this.tl = { ...tl, time: Math.min(this.tl.time, tl.duration) };
+    this.tlMark = null; if (!sameSound) this.loadAudio(); this.fillTl?.();
+    this.layers = st.layers.map(s => { const L = copyLayer(s);
       const prev = old?.find(q => q.id === L.id); if (prev?._stg) L._stg = prev._stg; else delete L._stg;   // still checked per selection
-      if (L.media === undefined) delete L.media;
-      if (L.anim === undefined) delete L.anim;
-      if (L.video === undefined) delete L.video;
       if (s.kind === "paint") { L.canvas = mkCanvas(this.PW, this.PH); L.canvas.getContext("2d").putImageData(s.pix, 0, 0); L.dirty = !!s.dirty || !s.source; L._pix = s.pix; L._pixVer = L.ver || 0; }
-      if (L.light === undefined) delete L.light;
       delete L.pix; delete L.pendingKey; delete L.dstatus; delete L.derr; delete L._cutTok;
       L.diffusing = [...this.jobs.values()].some(j => j.id === L.id) || undefined;       // a run still going keeps its state
       return L; });
+    this.uid = Math.max(this.uid, nextUid(this.layers));                                  // another document's layers may be back
     this.quietVideos(old);
     for (const L of this.layers) if (isVideo(L) && !(L.img instanceof HTMLVideoElement) && !L.verr)   // e.g. a copy undone before it loaded
       this.attachVideo(L).then(() => { if (this.layers.includes(L)) { this.syncVideos(false); this.refresh(); } })
         .catch(e => { L.verr = e.message; if (this.layers.includes(L)) this.refresh(); });
-    this.sel = Math.min(this.sel, this.layers.length - 1); this.syncEval(); this.applyTime(this.tl.time); this.refresh();
+    this.sel = Math.min(this.sel, this.layers.length - 1); this.syncEval(); this.applyTime(this.tl.time); this.refresh(); this.drawTimeline();
+    if (this.clipPop && !this.clipPop.hidden) this.renderClips();
+    if (this.diffpop && !this.diffpop.hidden) { this.renderDiffPop(); this.fillRanges(); }
   }
   snap() { this.undo.push(this.state()); if (this.undo.length > 30) this.undo.shift(); this.redo.length = 0; this.scheduleDraft(); }
   commit(st) {                                       // push a state taken before a drag, once the drag really changed something
@@ -3329,21 +3317,10 @@ class Director {
   }
   duplicate(offset = true) {                         // offset = false: the copy lands on the original (Alt drag)
     const L = this.cur(); if (!L || L.kind === "base") return null; this.snap();
-    const c = { ...L, id: "L" + (this.uid++), name: L.name + " copy", mask: { ...L.mask }, adjust: { ...L.adjust } };
-    if (L.shape) c.shape = JSON.parse(JSON.stringify(L.shape));
-    if (L.fx) c.fx = { ...L.fx };
-    if (L.light_react) c.light_react = { ...L.light_react };
-    if (L.height) c.height = { ...L.height };
-    if (L.motion) c.motion = JSON.parse(JSON.stringify(L.motion));
-    if (L._rest) { c._rest = { ...L._rest }; c._applied = { ...L._applied }; }
-    if (L._off) c._off = { ...L._off };
+    const c = Object.assign(copyLayer(L), { id: "L" + (this.uid++), name: L.name + " copy" });
     delete c._stg;
     delete c._pix; delete c._thumb; delete c.pendingKey; delete c.diffusing; delete c.dstatus; delete c.derr; delete c._cutTok;
     if (!c.remove_bg) delete c.imgOrig;
-    if (L.light) c.light = JSON.parse(JSON.stringify(L.light));
-    if (L.anim) c.anim = JSON.parse(JSON.stringify(L.anim));
-    if (L.video) c.video = { ...L.video };
-    if (L.media) c.media = JSON.parse(JSON.stringify(L.media));
     if (L.vinfo) { c.img = null; this.attachVideo(c).then(() => {
       if (this.closed) { c.img?.pause?.(); return; }
       if (this.layers.includes(c)) { this.syncVideos(this.playing); this.refresh(); } }).catch(e => { c.verr = e.message; note("video copy failed: " + e.message); }); }
@@ -3746,19 +3723,21 @@ class Director {
     // diffusion settings and runs
     $("diffbtn").onclick = e => { e.stopPropagation(); this.keypop.hidden = this.outpop.hidden = true; this.renderDiffPop(); popAt(this.diffpop, $("diffbtn")); };
     this.diffpop.addEventListener("input", e => {
-      const t = e.target, D = this.diff;
-      if (t.dataset.df && t.type === "range") { D[t.dataset.df] = +t.value; t.nextElementSibling.textContent = t.dataset.df === "megapixels" ? (+t.value).toFixed(2) + " MP" : t.dataset.df === "context" ? Math.round(t.value * 100) + "%" : t.dataset.df === "band" ? t.value + " px" : t.value; }
+      const t = e.target; if (t.type !== "range") return; this.once(); const D = this.diff;
+      if (t.dataset.df) { D[t.dataset.df] = +t.value; t.nextElementSibling.textContent = t.dataset.df === "megapixels" ? (+t.value).toFixed(2) + " MP" : t.dataset.df === "context" ? Math.round(t.value * 100) + "%" : t.dataset.df === "band" ? t.value + " px" : t.value; }
       if (t.dataset.dls !== undefined) { D.loras[+t.dataset.dls].strength = +t.value; this.diffpop.querySelector(`[data-dlv="${t.dataset.dls}"]`).textContent = (+t.value).toFixed(2); }
       this.scheduleDraft();
     });
     this.diffpop.addEventListener("change", e => {
       const t = e.target, D = this.diff;
+      if (t.type === "range") return;
+      this.snap();
       if (t.dataset.df === "preset") { D.preset = t.value; D.steps = (this.m.diffusion?.presets || []).find(p => p.name === t.value)?.steps || D.steps; this.renderDiffPop(); }
       else if (t.dataset.df === "seed") { const v = parseInt(t.value, 10); D.seed = Number.isFinite(v) ? Math.max(-1, v) : -1; t.value = D.seed; }
       else if (t.dataset.dl !== undefined) D.loras[+t.dataset.dl].name = t.value;
       this.scheduleDraft();
     });
-    this.diffpop.addEventListener("click", e => { if (e.target.closest("[data-dref]")) { this.diff.reference = !this.diff.reference; this.renderDiffPop(); this.scheduleDraft(); } });
+    this.diffpop.addEventListener("click", e => { if (e.target.closest("[data-dref]")) { this.snap(); this.diff.reference = !this.diff.reference; this.renderDiffPop(); this.scheduleDraft(); } });
     $("d-go").onclick = () => this.diffuse();
     const V = () => { const q = L(); q.video = q.video || { on: false, prompt: "", t_start: 0, t_end: -1, motion: 1 }; return q.video; };
     $("v-on").onclick = () => { this.snap(); V().on = !V().on; this.renderInspector(); this.renderLayers(); this.drawTimeline(); };
@@ -3995,16 +3974,16 @@ class Director {
     document.body.appendChild(this.afile);
     this.afile.onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) this.importAudio(f); };
     $("tl-audio").onclick = () => this.afile.click();
-    $("tl-arm").onclick = () => { this._audTok = null; this.stopAudio(); this.tl.audio = null; this.tl.beat = null; this.au = null; fillTl(); this.drawTimeline(); this.scheduleDraft(); };
-    $("tl-aoff").onchange = e => { const v = parseFloat(e.target.value); if (Number.isFinite(v) && this.tl.audio) { this.tl.audio.offset = v; this.scheduleDraft(); } fillTl(); this.drawTimeline(); };
-    const setBpm = v => { if (!(v >= 20 && v <= 400)) { fillTl(); return; } this.tl.beat = { bpm: Math.round(v * 10) / 10, phase: this.tl.beat?.phase || 0 }; fillTl(); this.drawTimeline(); this.scheduleDraft(); };
+    $("tl-arm").onclick = () => { this.snap(); this._audTok = null; this.stopAudio(); this.tl.audio = null; this.tl.beat = null; this.au = null; fillTl(); this.drawTimeline(); this.scheduleDraft(); };
+    $("tl-aoff").onchange = e => { const v = parseFloat(e.target.value); if (Number.isFinite(v) && this.tl.audio && v !== this.tl.audio.offset) { this.snap(); this.tl.audio.offset = v; this.scheduleDraft(); } fillTl(); this.drawTimeline(); };
+    const setBpm = v => { if (!(v >= 20 && v <= 400)) { fillTl(); return; } this.snap(); this.tl.beat = { bpm: Math.round(v * 10) / 10, phase: this.tl.beat?.phase || 0 }; fillTl(); this.drawTimeline(); this.scheduleDraft(); };
     $("tl-bpm").onchange = e => setBpm(parseFloat(e.target.value));
     $("tl-half").onclick = () => this.tl.beat && setBpm(this.tl.beat.bpm / 2);
     $("tl-dbl").onclick = () => this.tl.beat && setBpm(this.tl.beat.bpm * 2);
-    $("tl-beat1").onclick = () => { if (!this.tl.beat) return;                    // the beat grid goes through the playhead
+    $("tl-beat1").onclick = () => { if (!this.tl.beat) return; this.snap();                    // the beat grid goes through the playhead
       const p = 60 / this.tl.beat.bpm, t = this.tl.time + (this.tl.audio?.offset || 0); this.tl.beat.phase = ((t % p) + p) % p; this.drawTimeline(); this.scheduleDraft(); };
     $("tl-h3").onclick = e => { e.stopPropagation(); if (this.clipPop && !this.clipPop.hidden) { this.clipPop.hidden = true; return; } this.openClips(); };
-    $("tl-snap").onclick = () => { this.tl.snap = !this.tl.snap; fillTl(); this.scheduleDraft(); };
+    $("tl-snap").onclick = () => { this.snap(); this.tl.snap = !this.tl.snap; fillTl(); this.scheduleDraft(); };
     this.addMarker = () => { const n = this.tl.markers.length + 1; this.snap(); this.segSel = null;
       this.tl.markers.push({ t: this.tl.time, name: `marker ${n}` }); this.tl.markers.sort((x, y) => x.t - y.t);
       this.tlMark = this.tl.markers.findIndex(m => m.t === this.tl.time); this.tlFocus = true; this.drawTimeline(); this.scheduleDraft(); };

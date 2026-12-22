@@ -37,6 +37,7 @@ from ...kubakub.director import render as rd
 from ...kubakub.director import motion as mo
 from ...kubakub import keyframes as kf
 from ...kubakub import sound as snd
+from ...kubakub.director import doc as known
 from ...kubakub.director.blend import MODES
 from ...kubakub.io_types import DirectorType, RegionsType, SceneType, TracksType
 from ...kubakub.types import Regions
@@ -1088,6 +1089,59 @@ def sequence_frames(doc, base, sources, labels, table, scene, W, H, scale, skip_
     return frames, "\n".join(lines + [rep])
 
 
+def sequence_size(S, scale):
+    """(frames, h, w, 3) of a director's timeline (DirectorState S) at scale: what _render_sequence makes."""
+    w, h = max(16, round(S.W * scale)), max(16, round(S.H * scale))
+    return rd.timeline(S.doc)["frames"], h - h % 2, w - w % 2, 3
+
+
+def sequence_stream(S, scale, first=0):
+    """A director's frames one after the other (from `first` on), rendered a little ahead in a thread and never kept:
+    for a long show written into a file. Closing the generator stops the render."""
+    import queue
+    import threading
+    q, stop = queue.Queue(maxsize=4), threading.Event()
+
+    def hand(item):
+        while not stop.is_set():
+            try:
+                return q.put(item, timeout=0.2)
+            except queue.Full:
+                pass
+        raise GeneratorExit                           # nobody takes the frames any more
+
+    def sink(i, rgb, alpha=None):
+        if i >= first or stop.is_set():
+            hand((rgb, None))
+
+    def run():
+        try:
+            _render_sequence(json.loads(json.dumps(S.doc)), S.base, dict(S.sources), S.labels, S.table, S.scene, S.W, S.H,
+                             float(scale), [], pmask=S.pmask, sink=sink)
+            hand((None, None))
+        except GeneratorExit:
+            pass
+        except BaseException as e:  # noqa: BLE001  (an interrupt too: raised again where the frames are taken)
+            try:
+                hand((None, e))
+            except GeneratorExit:
+                pass
+
+    th = threading.Thread(target=run, daemon=True, name="kuba-director-stream")
+    th.start()
+    try:
+        while True:
+            rgb, err = q.get()
+            if err is not None:
+                raise err
+            if rgb is None:
+                return
+            yield rgb
+    finally:
+        stop.set()
+        th.join()
+
+
 def export_cached(fmt, scale, alpha, name, doc, base, sources, labels, table, scene, W, H, pmask, audio, out=None):
     """_export through the export cache (see cached_export). out: a list that gets the export folder and the files."""
     key = ("export", content_key(doc, base, sources, labels, table, scene, W, H, pmask), fmt, float(scale), bool(alpha),
@@ -1548,6 +1602,7 @@ class KUBA_Director(io.ComfyNode):
             except ValueError as e:
                 raise ValueError(f"kubakub director: the saved composition is not valid JSON ({e}). Undo the edit "
                                  "or clear the node's document to start fresh.") from e
+        doc_notes = known.check(doc_obj)                 # settings of another version: named in the report (a later format stops here)
         follow = mo.compact_tracks(tracks)               # in the document while it renders, never in the saved one
         _TRACKS[uid] = follow
         if isinstance(doc_obj, dict):
@@ -1692,7 +1747,7 @@ class KUBA_Director(io.ComfyNode):
         placed = ", ".join(e[1] for e in r["layer_masks"]) or "none"
         report = "\n".join([f"{W}x{H}, {r['layer_count']} layers, placed: {placed}",
                             f"{len(r['table']['regions'])} regions out, changed {float(r['changed'].mean()) * 100:.1f} % of the image",
-                            f"{time.perf_counter() - t0:.1f} s", *light_reports, *media_notes, *pm_notes,
+                            f"{time.perf_counter() - t0:.1f} s", *doc_notes, *light_reports, *media_notes, *pm_notes,
                             *sorted({COLOUR_NOTES[str(L.get("source"))[5:]] for L in (doc_obj or {}).get("layers", [])
                                      if isinstance(L, dict) and str(L.get("source") or "")[5:] in COLOUR_NOTES}), *r["notes"]])
         log.info("[KUBA director] %s", report.replace("\n", "\n    "))

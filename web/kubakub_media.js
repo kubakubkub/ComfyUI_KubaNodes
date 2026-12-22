@@ -3,6 +3,9 @@
 // the upload into input/kuba_director, and the small element builder. No extension of its own.
 import { api } from "../../scripts/api.js";
 
+let version;                                         // the installed pack's version ("" when the server does not say), asked once
+export const packVersion = () => (version ||= api.fetchApi("/kubakub/master/version").then(r => (r.ok ? r.json() : {})).then(j => String(j.version || "")).catch(() => ""));
+
 export const DRAG_MIME = "application/x-kubakub-master";       // {source} or {director}: timeline, shelf and director read it
 const VIDEO_RE = /\.(mp4|mov|webm|mkv|avi|m4v|gif)$/i, IMAGE_RE = /\.(png|jpe?g|webp|bmp|tiff?)$/i, AUDIO_RE = /\.(wav|mp3|ogg|flac|m4a|aac|opus)$/i;
 export const kindOf = name => (VIDEO_RE.test(name) ? "video" : IMAGE_RE.test(name) ? "image" : AUDIO_RE.test(name) ? "audio" : null);

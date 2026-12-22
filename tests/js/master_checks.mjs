@@ -9,10 +9,15 @@ for (const c of CASES) {
   const s = segOf(c.seg, c.dur);
   c.t.forEach((t, i) => {
     const got = srcTime(s, t), want = c.want[i];
-    if ((got === null) !== (want === null) || (got !== null && Math.abs(got - want) > 1e-9)) bad.push([c.name, t, got, want]);
+    if ((got === null) !== (want === null) || (got !== null && Math.abs(got - want) > 1.5e-6)) bad.push([c.name, t, got, want]);
   });
 }
 check(`segOf / srcTime = media.segments / source_time (${CASES.length} clips)`, !bad.length, bad.slice(0, 3));
+
+// 1b. held at 'out': the last frame inside the piece, not the first one after it (a file longer than the piece)
+const heldFrame = (seg, dur, t) => Math.floor(srcTime(segOf(seg, dur), t) * 25 + 1e-6);
+check("hold shows the last frame of the piece", heldFrame({ in: 1, out: 3, length: 5 }, 8, 4) === 74 && heldFrame({ in: 1, out: 3, length: 5, reverse: true }, 8, 4) === 25
+  && heldFrame({ in: 1, out: 3 }, 8, 1.96) === 74, [heldFrame({ in: 1, out: 3, length: 5 }, 8, 4), heldFrame({ in: 1, out: 3, length: 5, reverse: true }, 8, 4)]);
 
 // 2. a cut never changes the picture: left and right show what the whole clip showed
 const env = { fps: 25, mediaDur: () => 8, mediaFps: () => 25, dirDur: () => 12 };
@@ -66,6 +71,12 @@ const shape = tr.items.map(it => spanOf(it, env).map(v => +v.toFixed(3)).join("-
 check("overwrite in the middle", shape === "0-2 3-8" && Math.abs(tr.items[1].in - 3) < 1e-9, shape);
 const tr2 = { items: [{ ...tr.items[0], id: "y", start: 0, in: 0, out: -1 }] }; clearRange(tr2, -1, 9, new Set(), env);
 check("overwrite of all of it removes it", tr2.items.length === 0, tr2.items);
+
+// 4b. a show of another version: unknown settings stay, a later format is never opened as if it were this one
+const odd = migrate({ version: 1, made_with: "9.9.9", mood: "blue", tracks: [{ tint: 3, items: [{ type: "clip", media: "m", ripple: { a: 1 } }] }], media: [] });
+check("migrate keeps settings it does not know", odd.mood === "blue" && odd.tracks[0].tint === 3 && odd.tracks[0].items[0].ripple.a === 1, odd);
+let refused = ""; try { migrate({ version: 2, made_with: "9.9.9", tracks: [] }); } catch (e) { refused = e.message; }
+check("a show of a later format is refused with a clear line", refused.includes("newer") && refused.includes("9.9.9"), refused);
 
 // 5. small things
 check("whole fps (as project settings)", wholeFps(29.97) === 30 && wholeFps(0) === 1 && wholeFps(999) === 120 && wholeFps("x") === 25);
