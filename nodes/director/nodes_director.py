@@ -46,10 +46,16 @@ from ...kubakub import imio
 log = logging.getLogger("KUBA.regions")
 
 CATEGORY = "kubakub/2d/director"
-PROXY_W = 2048                     # longest side of the preview copies the window works on (10k matrices: ~1:5)
+PROXY_PX, PROXY_SIDE = 2048 * 2048, 8192   # preview copies the window works on: at most this many pixels, and this long
 UPLOAD_SUB = "kuba_director"       # imported images and paint layers live in input/kuba_director
 PROXY_VERSION = 3                  # bump when make_proxy changes what it writes
 COLOUR_NOTES: dict = {}            # input file -> how its colour profile was handled (for the report)
+
+
+def proxy_scale(W, H):
+    """Size of the window's preview copies against the matrix, 1 = as it is. By area: a facade band of 10800 x 1080
+    is worked on at 6476 x 648, not at 2048 x 205 (a browser draws both equally fast)."""
+    return min(1.0, PROXY_SIDE / max(W, H), (PROXY_PX / (W * H)) ** 0.5)
 
 
 def _png(path, rgba):
@@ -1273,6 +1279,82 @@ def _preview_light(uid, last, doc, layer_id, px, samples, projector=None):
     return {"filename": fn, "subfolder": f"kuba_director/{uid}", "type": "temp"}, report
 
 
+DIFFUSE_SUB = "kuba_director/diffuse"               # crops for diffuse, in ComfyUI's temp folder ('temp:<name>')
+
+
+def _load_diffuse_file(name):
+    """A crop the window or _diffuse_crop made: 'temp:<name in temp/>' (or in input/, from an older window) -> RGBA float."""
+    if not str(name).startswith("temp:"):
+        return _load_input_file(name)
+    base = os.path.realpath(folder_paths.get_temp_directory())
+    path = os.path.realpath(os.path.join(base, name[5:]))
+    if not path.startswith(base + os.sep) or not os.path.isfile(path):
+        return None
+    return colour.read_image(path)[0]
+
+
+def _diffuse_crop(uid, last, doc, layer_id, box):
+    """The composition and one layer's shape inside box (x, y, w, h in delivery pixels), at the delivery size: what
+    diffuse works on when the window itself only has a smaller preview -> ('temp:<crop>', 'temp:<mask>')."""
+    if last.get("base") is None:
+        raise ValueError("run the workflow once more")
+    lit = [L for L in doc.get("layers") or [] if isinstance(L, dict) and L.get("kind") == "light" and L.get("visible") is not False]
+    if lit or _lights_used(doc):
+        raise ValueError("light layers are only rendered at full size on apply")
+    W, H = last["W"], last["H"]
+    x, y = min(max(int(box[0]), 0), W - 16), min(max(int(box[1]), 0), H - 16)
+    w, h = min(max(int(box[2]), 16), W - x), min(max(int(box[3]), 16), H - y)
+    base, notes = last["base"].astype(np.float32) / 255, []
+    sources = _doc_sources(doc, last["sources"])
+    doc = json.loads(json.dumps(doc))
+    if _TRACKS.get(uid) and not doc.get("tracks"):
+        doc["tracks"] = _TRACKS[uid]
+    if any(isinstance(L, dict) and L.get("motion") for L in doc.get("layers", [])):
+        doc = rd.animate(doc, rd.timeline(doc)["time"], motion_context(doc))
+    sources = MediaFrames({0: (doc, rd.timeline(doc)["time"])}, 1.0, notes).sources(0, sources)
+    for L in doc.get("layers", []):
+        src = str(L.get("source") or "")
+        if L.get("remove_bg") and L.get("kind") == "image" and src in sources:
+            if src + "#nobg" not in sources:
+                from ...kubakub.director import bg
+                rgba = sources[src]
+                sources[src + "#nobg"] = np.concatenate([rgba[..., :3], (rgba[..., 3] * bg.mask_for(rgba[..., :3]))[..., None]], -1)
+            L["source"] = src + "#nobg"
+    image = rd.render(doc, base, sources, last["labels"], last["table"], image_only=True)["image"][y:y + h, x:x + w]
+    shape = rd.layer_shape(doc, layer_id, sources, last["labels"], last["table"], W, H)
+    if shape is None or not (shape := shape[y:y + h, x:x + w]).any():
+        raise ValueError("the layer has no pixels there")
+    out_dir = os.path.join(folder_paths.get_temp_directory(), *DIFFUSE_SUB.split("/"))
+    os.makedirs(out_dir, exist_ok=True)
+    out = []
+    for kind, a in (("dcrop", image), ("dmask", np.repeat(shape[..., None], 3, -1))):
+        a = np.clip(a * 255 + 0.5, 0, 255).astype(np.uint8)
+        fn = f"{kind}_{hashlib.sha1(np.ascontiguousarray(a).tobytes()).hexdigest()[:16]}.png"
+        _png8(os.path.join(out_dir, fn), a)
+        out.append(f"temp:{DIFFUSE_SUB}/{fn}")
+    return tuple(out)
+
+
+MADE_FILE = re.compile(r"(?:paint|dcrop|dmask)_[0-9a-f]{8,40}\.png")      # files the window writes by itself (contentName)
+
+
+def unused_files(open_text="", min_age_s=86400):
+    """Files the window wrote into input/kuba_director (paint layers, crops for diffuse) that no workflow, draft or
+    composition saved in ComfyUI's user folder names, nor open_text (what is open in the browser), older than a day
+    -> [(name, bytes)]. Imported pictures and diffused results are never in it."""
+    folder = os.path.join(folder_paths.get_input_directory(), UPLOAD_SUB)
+    now = time.time()
+    found = {e.name: e.stat().st_size for e in (os.scandir(folder) if os.path.isdir(folder) else [])
+             if MADE_FILE.fullmatch(e.name) and e.is_file() and now - e.stat().st_mtime > min_age_s}
+    used = set(MADE_FILE.findall(open_text or ""))
+    for dp, _, files in os.walk(folder_paths.get_user_directory()) if found else []:
+        for f in files:
+            if f.lower().endswith(".json"):
+                with open(os.path.join(dp, f), encoding="utf-8", errors="replace") as fh:    # one that cannot be read stops it all
+                    used |= set(MADE_FILE.findall(fh.read()))
+    return sorted((n, s) for n, s in found.items() if n not in used)
+
+
 def _register_routes():
     """POST /kubakub/director/remove_bg {image: {filename, subfolder, type}} -> the foreground mask (temp PNG)."""
     try:
@@ -1401,6 +1483,42 @@ def _register_routes():
             log.exception("[KUBA director] projection mask preview failed")
             return web.json_response({"error": str(e).splitlines()[0]}, status=500)
 
+    async def crop(request):
+        """{node, doc, layer, box: [x, y, w, h]} -> {image, mask}: the crop diffuse works on, at the delivery size."""
+        import asyncio
+        try:
+            body = await request.json()
+            uid = re.sub(r"[^\w.\-]+", "_", str(body.get("node") or ""))
+            last, doc = _LAST.get(uid), body.get("doc") or {}
+            if last is None:
+                return web.json_response({"error": "run the workflow once"}, status=409)
+            if _doc_names_paths(doc) and not _route_paths_ok():
+                return web.json_response({"error": PATHS_OFF}, status=403)
+            image, mask = await asyncio.get_running_loop().run_in_executor(
+                None, _diffuse_crop, uid, last, doc, str(body.get("layer") or ""), body.get("box") or [0, 0, 0, 0])
+            return web.json_response({"image": image, "mask": mask})
+        except Exception as e:  # noqa: BLE001              (the window goes on with its own preview and says so)
+            log.warning("[KUBA director] no full-size crop: %s", e)
+            return web.json_response({"error": (str(e).splitlines() or [""])[0]}, status=500)
+
+    async def unused(request):
+        """{open: text of what is open in the browser} -> {files: [[name, bytes]]}: files nothing names any more.
+        {open, delete: [names]} -> {deleted}: those of them that still are unused, after the user said yes."""
+        import asyncio
+        try:
+            body = await request.json()
+            files = await asyncio.get_running_loop().run_in_executor(None, unused_files, str(body.get("open") or ""))
+            if not isinstance(body.get("delete"), list):
+                return web.json_response({"files": files})
+            gone = 0
+            for n in {n for n, _ in files} & {str(q) for q in body["delete"]}:
+                os.remove(os.path.join(folder_paths.get_input_directory(), UPLOAD_SUB, n))
+                gone += 1
+            return web.json_response({"deleted": gone})
+        except Exception as e:  # noqa: BLE001
+            log.exception("[KUBA director] clean up failed")
+            return web.json_response({"error": (str(e).splitlines() or [""])[0]}, status=500)
+
     async def level(request):
         """{file} (in input/) -> {"rate": 100, "level": [...]}: the loudness curve the node animates audio behaviours with.
         {file, bands: true} -> also "bands" {low / mid / high: [...]} and "hits" {low / mid / high: [[t, strength]]}."""
@@ -1421,6 +1539,8 @@ def _register_routes():
 
     try:
         PromptServer.instance.routes.post("/kubakub/director/level")(level)
+        PromptServer.instance.routes.post("/kubakub/director/crop")(crop)
+        PromptServer.instance.routes.post("/kubakub/director/unused")(unused)
         PromptServer.instance.routes.post("/kubakub/director/pmask")(pmask)
         PromptServer.instance.routes.post("/kubakub/director/remove_bg")(remove_bg)
         PromptServer.instance.routes.post("/kubakub/director/relight")(relight)
@@ -1565,7 +1685,7 @@ class KUBA_Director(io.ComfyNode):
                 log.info("[KUBA director] Blender pre-start skipped: %s", e)
         base = image[0, ..., :3].cpu().float().numpy()
         H, W = base.shape[:2]
-        k = min(1.0, PROXY_W / max(W, H))
+        k = proxy_scale(W, H)
         hid = getattr(cls, "hidden", None)
         # node id + workflow: two workflows with a director of the same node id (two tabs) keep their own preview
         # state and temp folder; the window sends this key back (manifest 'node') for relight / mask previews
@@ -1702,6 +1822,8 @@ class KUBA_Director(io.ComfyNode):
                 fn = _png_once(out_dir, f"light_{re.sub(r'[^A-Za-z0-9_]+', '_', lid)}", stamp, _proxy(rgba, k))
                 views.setdefault("_lights", {})[lid] = {"image": ref(fn), "rig": L.get("light") or {}}
         _remember(uid, {"scene": scene, "W": W, "H": H, "labels": labels, "table": table,
+                        # the full picture for diffuse: only where the window has a smaller one, in 8 bit like its crops
+                        "base": np.clip(base * 255 + 0.5, 0, 255).astype(np.uint8) if k < 1 else None,
                         "sources": {key: v for key, v in sources.items() if key.startswith("input:") or key.endswith("#nobg")}})
 
         tl0 = rd.timeline(render_doc) if render_doc else {"time": 0, "fps": 25}
@@ -2010,7 +2132,7 @@ class KUBA_DirectorDiffuse(io.ComfyNode):
                 io.Model.Input("model", tooltip="The diffusion model (Flux 2 Klein by default, with your LoRAs)."),
                 io.Clip.Input("clip", tooltip="The text encoder that matches the model."),
                 io.Vae.Input("vae", tooltip="The VAE that matches the model."),
-                io.String.Input("image", default="", tooltip="Crop to diffuse, in ComfyUI's input folder."),
+                io.String.Input("image", default="", tooltip="Crop to diffuse: 'temp:<file>' in ComfyUI's temp folder, or a file in its input folder."),
                 io.String.Input("mask", default="", tooltip="Grey mask of the same crop: white = the shape to change."),
                 io.String.Input("prompt", multiline=True, default="",
                                 tooltip="What the area should become (empty = no text guidance)."),
@@ -2037,10 +2159,10 @@ class KUBA_DirectorDiffuse(io.ComfyNode):
         from ...kubakub.adapters import make_adapter
         from ...kubakub import ops
         t0 = time.perf_counter()
-        src = _load_input_file(image)
-        m = _load_input_file(mask)
+        src = _load_diffuse_file(image)
+        m = _load_diffuse_file(mask)
         if src is None or m is None:
-            raise FileNotFoundError("kubakub director diffuse: the window's crop or mask is missing in input/")
+            raise FileNotFoundError("kubakub director diffuse: the window's crop or mask is gone (ComfyUI was restarted?): press diffuse again")
         h, w = src.shape[:2]
         shape = cv2.resize(m[..., 0], (w, h), interpolation=cv2.INTER_LINEAR) > 0.5
         band = max(0, int(band_px))

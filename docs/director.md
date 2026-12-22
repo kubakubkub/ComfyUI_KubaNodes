@@ -7,6 +7,17 @@ seen through its **holes**), mask layers with other layers, paint, colour grade,
 size and returns the image, per-layer masks, a changed mask, regions with the placed layers and plan rules.
 Example: `example_workflows/director_scene.json`.
 
+The window works on a preview of at most about 4 megapixels, 8192 px long (a 3840 x 2160 matrix at 71 %); the bottom left corner
+says at which size. What the node renders and exports is always the full size.
+
+**Undo** (Ctrl Z, 30 steps) covers the whole composition: layers, keyframes, markers, clips and their texts, sound, beats and
+the diffusion settings, also after opening another composition from a file.
+
+**file**: save as, open, export / import as a file, and **clean up**: it lists paint layers and crops this window saved into
+input/kuba_director that no workflow, draft or composition saved in ComfyUI uses any more (older than a day), and asks before
+it deletes them. Imported pictures and diffused results are never listed. A composition remembers the version of the nodes it
+was made with: settings that this version does not know are kept and saved again (the window and the report name them).
+
 ## Timeline: animate layers and lights
 
 Under the canvas: **play** (P), scrub by clicking / dragging, length and fps. Keyframes are per value: position, size,
@@ -169,7 +180,8 @@ Measured (12 GB laptop GPU, 1120x768): keyframe clip 2 s, 4 steps (flashgen LoRA
 
 Select an image or paint layer, write its **prompt**, set **denoise** and **re-diffuse / edges**, press **diffuse**
 (or D). The window queues its own small graph (your workflow is untouched): Klein loader, text encoder, VAE, your
-LoRAs, then **kubakub director diffuse** on the layer's area as the window shows it (plus context). Progress shows
+LoRAs, then **kubakub director diffuse** on the layer's area as the window shows it (plus context). On a matrix bigger than
+the window's preview the area is cut at full size by the node (with a visible light layer it comes from the preview; the window says so). Progress shows
 under the button; the result comes back as a new layer "<name> · diffused" right above, cut to the diffused area
 with a soft edge (compare with the eye, delete, undo). Paint layers are the sketch-and-prompt route: paint where
 something should appear, prompt it, diffuse.

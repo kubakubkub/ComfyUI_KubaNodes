@@ -88,6 +88,12 @@ const steps = []; M.applyHeight = (g, L) => steps.push("height " + L.id); M.appl
 M.drawContent = (g, L) => steps.push("draw " + L.id);
 M.composite(M.comp, [0]); check("mask by a layer with effects = its finished picture", same(steps.slice(0, 5), ["draw B", "blur B", "height B", "grain", "light B"]) && steps[5] === "draw A", steps);
 
+// ---- 6b. the size the window works at, and what a clean up must not touch
+check("the window says when its preview is smaller", D.sizeNote().includes("50 %") && (() => { const F = open(); F.k = 1; return F.sizeNote() === ""; })());
+{ const C = open(); await C.loadDocument({ version: 1, layers: [{ id: "L1", kind: "paint", name: "now", source: "file:kuba_director/paint_aaaaaaaa.png" }] });
+  C.snap(); C.layers[0].source = "file:kuba_director/paint_bbbbbbbb.png"; const t = C.openText();
+  check("clean up: the open composition and its undo steps count as used", t.includes("paint_aaaaaaaa") && t.includes("paint_bbbbbbbb")); }
+
 // ---- 7. twins of the Python side
 check("effect defaults = fx.py", same(Object.fromEntries(Object.entries(FX_DEF).sort()), Object.fromEntries(Object.entries(fx.fx).sort())), [FX_DEF, fx.fx]);
 const rig = M.rigDefaults({}), off = Object.entries(fx.rig).filter(([k, v]) => rig[k] !== v); check("light rig defaults = scene_view.py", off.length === 0, off);

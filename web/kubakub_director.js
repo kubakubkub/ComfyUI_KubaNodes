@@ -931,14 +931,14 @@ async function contentName(blob, prefix) {       // same pixels -> same name; di
   else { let h = 0x811c9dc5 >>> 0; for (let i = 0; i < buf.length; i++) h = Math.imul(h ^ buf[i], 16777619) >>> 0; hex = h.toString(16) + buf.length.toString(16); }
   return `${prefix}_${hex}.png`;
 }
-async function upload(blob, name, overwrite) {
+async function upload(blob, name, overwrite, temp = false) {      // temp: only for this session (crops for diffuse) -> "temp:<name>"
   const fd = new FormData();
-  fd.append("image", blob, name); fd.append("type", "input"); fd.append("subfolder", "kuba_director");
+  fd.append("image", blob, name); fd.append("type", temp ? "temp" : "input"); fd.append("subfolder", temp ? "kuba_director/diffuse" : "kuba_director");
   if (overwrite) fd.append("overwrite", "true");
   const r = await api.fetchApi("/upload/image", { method: "POST", body: fd });
   if (r.status !== 200) throw new Error("upload failed: " + r.status);
   const j = await r.json();
-  return (j.subfolder ? j.subfolder + "/" : "") + j.name;
+  return (temp ? "temp:" : "") + (j.subfolder ? j.subfolder + "/" : "") + j.name;
 }
 
 const ICON = {
@@ -1910,7 +1910,7 @@ class Director {
     x1 = Math.min(this.W, Math.ceil(x1 + pad)); y1 = Math.min(this.H, Math.ceil(y1 + pad));
     return x1 - x0 >= 16 && y1 - y0 >= 16 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
   }
-  diffGraph(image, mask, L, request) {
+  diffGraph(image, mask, L, request, px = 1) {       // px: crop pixels in one preview pixel
     const pre = (this.m.diffusion?.presets || []).find(p => p.name === this.diff.preset) || this.m.diffusion?.presets?.[0];
     if (!pre) throw new Error("no Klein model found (flux3_image_klein_sd with qwen3vl_4b, or flux-2-klein-4b / 9b with qwen_3; and the flux2 vae)");
     const g = { u: { class_type: "UNETLoader", inputs: { unet_name: pre.unet, weight_dtype: "default" } },
@@ -1924,8 +1924,20 @@ class Director {
     const seed = this.diff.seed >= 0 ? this.diff.seed : Math.floor(Math.random() * 2 ** 32);
     g.d = { class_type: "KUBA_DirectorDiffuse", inputs: { model, clip: ["c", 0], vae: ["v", 0], image, mask, prompt: L.prompt || "",
       mode: L.action === "edges" ? "edges" : "rediffuse", denoise: +L.denoise, steps: +this.diff.steps || pre.steps, seed,
-      megapixels: +this.diff.megapixels, band_px: Math.round(+this.diff.band), reference: !!this.diff.reference, request } };
+      megapixels: +this.diff.megapixels, band_px: Math.min(512, Math.round(+this.diff.band * px)), reference: !!this.diff.reference, request } };
     return { graph: g, seed };
+  }
+  async fullCrop(L, box) {                           // the crop at the delivery size, cut by the node's own render -> {image, mask} or null
+    if (this.k >= 1) return null;                    // the window already works at full size
+    try {
+      L.dstatus = "cutting at full size…"; this.updateDiffStatus(L);
+      await this.uploadPaint();
+      const r = await api.fetchApi("/kubakub/director/crop", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ node: this.m.node, doc: this.serialize(), layer: L.id, box: [box.x, box.y, box.w, box.h] }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.image) throw new Error(j.error || "no answer (" + r.status + ")");
+      return j;
+    } catch (e) { note(`diffusing from the preview (${Math.round(this.k * 100)} % size): ${e.message}`, 7000); return null; }
   }
   async diffuse(L) {
     L = L || this.cur();
@@ -1935,6 +1947,7 @@ class Director {
     if (!box) { note("the layer is empty or outside the canvas"); return; }
     L.diffusing = true; L.dstatus = "preparing…"; this.updateDiffStatus(L);
     try {
+      const full = await this.fullCrop(L, box); if (this.closed) return;
       const k = this.k, sx = Math.round(box.x * k), sy = Math.round(box.y * k), sw = Math.max(16, Math.round(box.w * k)), sh = Math.max(16, Math.round(box.h * k));
       const comp = mkCanvas(this.PW, this.PH);
       this._forceMatrix = true; try { this.composite(comp); } finally { this._forceMatrix = false; }
@@ -1946,9 +1959,9 @@ class Director {
       mg.putImageData(d, 0, 0);
       const blob = c => new Promise(r => c.toBlob(r, "image/png"));
       const cb = await blob(crop), mb = await blob(mk);
-      const image = await upload(cb, await contentName(cb, "dcrop"), true), mask = await upload(mb, await contentName(mb, "dmask"), true);
+      const image = full?.image || await upload(cb, await contentName(cb, "dcrop"), true, true), mask = full?.mask || await upload(mb, await contentName(mb, "dmask"), true, true);
       const request = (crypto.randomUUID?.() || String(Date.now()) + Math.random()).slice(0, 18);
-      const { graph, seed } = this.diffGraph(image, mask, L, request);
+      const { graph, seed } = this.diffGraph(image, mask, L, request, full ? 1 / k : 1);
       const r = await api.fetchApi("/prompt", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: graph, client_id: api.clientId ?? api.initialClientId ?? undefined }) });
       const j = await r.json().catch(() => ({}));
@@ -2479,6 +2492,7 @@ class Director {
       el.innerHTML = html; obs.takeRecords(); g.html = html;
     } });
   }
+  sizeNote() { return this.k < 0.999 ? ` · preview at ${Math.round(this.k * 100)} % size` : ""; }       // the render is always full size
   S() { return this.fitScale * this.zoom; }
   OX() { return (this.cv.width - this.W * this.S()) / 2 + this.panX; }
   OY() { return (this.cv.height - this.H * this.S()) / 2 + this.panY; }
@@ -2804,7 +2818,7 @@ class Director {
         ${tool("pin", "Corner pin for perspective (coming in step W3)", true)}
       </div>
       <div class="kkd-stage" data-id="stage"><canvas data-id="cv"></canvas><div class="kkd-brush" data-id="brush" hidden></div>
-        <div class="kkd-hud" data-id="hud">x 0 · y 0</div><div class="kkd-float" data-id="cropbar" hidden></div><div class="kkd-float" data-id="cmpbar" hidden></div>
+        <div class="kkd-hud" data-id="hud">x 0 · y 0${this.sizeNote()}</div><div class="kkd-float" data-id="cropbar" hidden></div><div class="kkd-float" data-id="cmpbar" hidden></div>
         <div class="kkd-busy" data-id="busy" hidden></div></div>
       <div class="kkd-tl" data-id="tl">
         <div class="kkd-split h" data-split="th" data-tip="Drag to make the timeline taller or shorter · double click resets"></div>
@@ -2906,7 +2920,8 @@ class Director {
       <button data-new="inputs" data-id="m-inputs" hidden>bring back deleted node inputs</button>`;
     this.filemenu = document.createElement("div"); this.filemenu.className = "kkd-menu"; this.filemenu.hidden = true;
     this.filemenu.innerHTML = `<button data-f="save">save as… <kbd>Ctrl S</kbd></button><button data-f="open">open…</button>
-      <button data-f="export">export as file</button><button data-f="import">import a file…</button>`;
+      <button data-f="export">export as file</button><button data-f="import">import a file…</button>
+      <button data-f="clean" data-tip="Paint layers and crops this window saved that nothing uses any more: lists them and asks before it deletes">clean up…</button>`;
     this.docfile = Object.assign(document.createElement("input"), { type: "file", accept: ".json,application/json", hidden: true });
     this.keypop = document.createElement("div"); this.keypop.className = "kkd-pop"; this.keypop.hidden = true;
     this.keypop.innerHTML = `<h3>shortcuts</h3><div class="kkd-keys">${KEYS.map(([k, d]) => `<span>${k.split(" / ").map(x => x.split(" ").map(y => `<kbd>${y}</kbd>`).join(" ")).join(" / ")}</span><span>${d}</span>`).join("")}</div>`;
@@ -3517,6 +3532,26 @@ class Director {
       m.addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") done(buttons[buttons.length - 1][0]); if (e.key === "Escape") done(null); });
     });
   }
+  openText() {                                       // every document still open in this browser: what the clean up must not touch
+    const parts = [this.serialize(), ...[...this.undo, ...this.redo].map(s => s.layers.map(l => l.source)), this.widget()?.value, app.graph?.serialize?.()];
+    for (const w of app.extensionManager?.workflow?.openWorkflows || []) parts.push(w.activeState, w.changeTracker?.activeState, w.content);
+    return parts.map(p => { try { return typeof p === "string" ? p : JSON.stringify(p) || ""; } catch { throw new Error("an open workflow could not be read"); } }).join("\n");
+  }
+  async cleanUp() {
+    const post = async body => { const r = await api.fetchApi("/kubakub/director/unused", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({})); if (!r.ok || j.error) throw new Error(j.error || r.status); return j; };
+    try {
+      const { files } = await post({ open: this.openText() });
+      if (!files.length) { note("nothing to clean up: every saved paint layer and crop is used, or newer than a day"); return; }
+      const mb = files.reduce((s, f) => s + f[1], 0) / 2 ** 20, paint = files.filter(f => f[0].startsWith("paint_")).length;
+      const list = files.slice(0, 12).map(f => f[0]).join(", ") + (files.length > 12 ? ` and ${files.length - 12} more` : "");
+      const go = await this.ask("clean up", `${files.length} files in input/kuba_director (${mb.toFixed(mb < 10 ? 1 : 0)} MB) are not used by any workflow, draft or composition saved in ComfyUI: ${paint} paint layers, ${files.length - paint} crops for diffuse. A workflow you only kept somewhere else (another folder, inside a rendered picture) may still need its paint layers. ${list}`,
+        [["delete", "delete them"], ["keep", "keep them", "accent"]]);
+      if (go !== "delete") return;
+      const { deleted } = await post({ open: this.openText(), delete: files.map(f => f[0]) });
+      note(`${deleted} files deleted`);
+    } catch (e) { note("clean up failed, nothing more was deleted: " + e.message); }
+  }
   async saveAs() {
     const name = await this.ask("save composition", "A name for this composition (saved in ComfyUI's user folder):",
       [["cancel", "cancel"], ["save", "save", "accent"]], this.savedName || this.node.title || "composition");
@@ -3710,7 +3745,7 @@ class Director {
     this.file.onchange = e => { [...e.target.files].forEach(f => this.importFile(f)); e.target.value = ""; };
     $("file").onclick = e => { e.stopPropagation(); popAt(this.filemenu, $("file")); };
     this.filemenu.onclick = e => { const b = e.target.closest("button"); if (!b) return; this.filemenu.hidden = true;
-      ({ save: () => this.saveAs(), open: () => this.openSaved(), export: () => this.exportFile(), import: () => this.docfile.click() })[b.dataset.f](); };
+      ({ save: () => this.saveAs(), open: () => this.openSaved(), export: () => this.exportFile(), import: () => this.docfile.click(), clean: () => this.cleanUp() })[b.dataset.f](); };
     this.docfile.onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return;
       try { const d = JSON.parse(await f.text()); await this.useDocument(d.doc || d); note("composition imported"); } catch (err) { note("not a composition file: " + err.message); } };
     this.root.addEventListener("pointerdown", e => { for (const p of [this.menu, this.filemenu, this.keypop, this.outpop, this.diffpop, this.exportpop, this.clipPop].filter(Boolean)) if (!p.hidden && !p.contains(e.target) && !e.target.closest("[data-id=add],[data-id=outputs],[data-id=keysbtn],[data-id=file],[data-id=diffbtn],[data-id=exportbtn],[data-id=tl-h3],[data-id=tlc]")) p.hidden = true; });
@@ -4238,7 +4273,7 @@ class Director {
     cv.addEventListener("pointermove", e => {
       const [x, y] = toM(e), r = cv.getBoundingClientRect();
       const reg = this.regionAt(x, y);
-      this.$("hud").textContent = `x ${Math.round(x)} · y ${Math.round(y)} px${reg ? " · " + reg.name : ""} · ${Math.round(this.zoom * 100)}%`;
+      this.$("hud").textContent = `x ${Math.round(x)} · y ${Math.round(y)} px${reg ? " · " + reg.name : ""} · ${Math.round(this.zoom * 100)}%${this.sizeNote()}`;
       if (this.tool === "pick" && reg?.id !== this.hoverRegion?.id) { this.hoverRegion = reg; this.draw(); }
       if (this.tool === "brush" || this.tool === "erase") { const q = this.cur(), sz = (q && q.kind === "paint" ? q.size : 60) * this.S() / (cv.width / r.width);
         Object.assign(this.$("brush").style, { left: (e.clientX - r.left) + "px", top: (e.clientY - r.top) + "px", width: sz + "px", height: sz + "px" }); }

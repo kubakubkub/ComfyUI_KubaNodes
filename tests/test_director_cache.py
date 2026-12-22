@@ -219,6 +219,44 @@ check("director state tells ComfyUI's cache its size", sum(t_.untyped_storage().
 check("director: the node id is in ComfyUI's cache key (not idempotent)", nd.KUBA_Director.define_schema().not_idempotent is True
       and nd.KUBA_Director.NOT_IDEMPOTENT is True)
 
+# ------------------------------------------------------------------ preview size by area, crops for diffuse, clean up
+check("preview size: by area, a wide facade keeps its height", nd.proxy_scale(3840, 2160) > 0.7 and round(nd.proxy_scale(10800, 1080) * 1080) > 600
+      and nd.proxy_scale(2048, 2048) == 1 and nd.proxy_scale(1920, 1080) == 1 and round(nd.proxy_scale(60000, 100) * 60000) == 8192)
+real, nd.PROXY_PX = nd.PROXY_PX, W * H // 4                       # a window at half size
+small = director(doc, uid="c1")
+nd.PROXY_PX = real
+last = nd._LAST["c1"]
+check("a smaller preview is told to the window", small.ui["kuba_director"][0]["proxy_scale"] == 0.5 and last["base"].shape == (H, W, 3))
+still = {**doc, "layers": [dict(L) for L in doc["layers"]]}
+names = nd._diffuse_crop("c1", last, still, "im", [80, 20, 100, 80])
+crop, mask = (nd._load_diffuse_file(n) for n in names)
+want = small.result[0][0].numpy()[20:100, 80:180]
+check("diffuse: the crop is the composition at the delivery size", all(n.startswith("temp:") for n in names) and crop.shape[:2] == (80, 100)
+      and np.abs(crop[..., :3] - want).max() < 0.02, str(np.abs(crop[..., :3] - want).max()))
+check("diffuse: the mask is the layer's own shape", mask[15:65, 15:85, 0].min() > 0.1 and mask[:8, :, 0].max() == 0 and mask[:, 92:, 0].max() == 0)
+check("diffuse: nothing outside temp / input is read", nd._load_diffuse_file("temp:../input/kuba_director/imp.png") is None)
+for what, d, box in (("a visible light layer", {**still, "layers": [{"id": "li", "kind": "light", "light": {}}, *still["layers"]]}, [80, 20, 100, 80]),
+                     ("a layer without pixels there", still, [0, 100, 40, 40])):
+    try:
+        nd._diffuse_crop("c1", last, d, "im", box)
+        check(f"diffuse: {what} = back to the preview crop", False)
+    except ValueError:
+        check(f"diffuse: {what} = back to the preview crop", True)
+check("a window at full size keeps no second copy of the base", nd._LAST["p1"]["base"] is None)
+
+folder_paths.set_user_directory(os.path.join(TMP, "user"))
+wf = os.path.join(TMP, "user", "default", "workflows")
+os.makedirs(wf, exist_ok=True)
+made = {k: f"{k.split('-')[0]}_{i:020x}.png" for i, k in enumerate(("paint-saved", "paint-open", "paint-lost", "dcrop-lost", "paint-new", "diff-lost"))}
+for k, n in made.items():
+    open(os.path.join(UP, n), "wb").write(b"xx")
+    age = 10 if k == "paint-new" else 3 * 86400
+    os.utime(os.path.join(UP, n), (time.time() - age, time.time() - age))
+json.dump({"nodes": [{"widgets_values": [json.dumps({"layers": [{"source": "file:kuba_director/" + made["paint-saved"]}]})]}]}, open(os.path.join(wf, "show.json"), "w"))
+got = nd.unused_files("file:kuba_director/" + made["paint-open"])
+check("clean up lists only old files of the window that nothing names", got == sorted([(made["paint-lost"], 2), (made["dcrop-lost"], 2)]), str(got))
+check("... and deletes nothing by itself", all(os.path.isfile(os.path.join(UP, n)) for n in made.values()))
+
 # ------------------------------------------------------------------ video windows decoded ahead = decoded per frame
 try:
     exe = md.ffmpeg_exe()
