@@ -1039,14 +1039,3 @@ def write_ply(path, P, c):
         f.write(head.encode("ascii"))
         f.write(rec.tobytes())
     return path
-
-
-def read_ply_count(path):
-    with open(path, "rb") as f:
-        head = f.read(512).split(b"end_header")[0].decode("ascii", "replace")
-    for line in head.splitlines():
-        if line.startswith("element vertex"):
-            return int(line.split()[-1])
-    return 0
-
-

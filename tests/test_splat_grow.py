@@ -56,11 +56,6 @@ check("orbit: every view at the same distance from the middle, 40 degrees",
       f"{len(v)} views")
 v = sg.grow_views(start, "ahead", 2.0, 1.0)
 check("ahead: forwards (the views look along -Z)", v[-1]["p"][2] < -0.5)
-cams = sg.grow_cameras(sg.grow_views(start, "orbit left", 2.0, 2.0), 2.0, 8)
-turns = [abs(b["yaw"] - a["yaw"]) for a, b in zip([start] + cams, cams)]
-check("grow cameras: small steps, the last one at the end", max(turns) <= sg.STEP_TURN + 1e-6 and abs(cams[-1]["yaw"] - 40) < 1e-3,
-      f"{len(cams)} steps, largest {max(turns):.1f} deg")
-check("grow cameras: at most max_steps", len(sg.grow_cameras(sg.grow_views(start, "turn left", 2.0, 5.0), 2.0, 3)) == 3)
 
 # ---- drapes: a splat stretched along its ray at a depth jump is squashed; from the photo it looks the same
 z = np.full((40, 60), 4.0, np.float32)
@@ -162,7 +157,8 @@ with torch.inference_mode():
     g3, n3, rec3, notes3 = sg.grow_step(tuned, n1, ph, near_cam, true3, true3, h3, tz3, lambda pic: (tz3 * 0.5, np.ones(tz3.shape, bool)),
                                         [], dev, steps=60, blur=blur3)
 after3 = sp.render({k: v.float() for k, v in g3.items()}, near_cam, ph.vw, ph.vh, ph.vfov)[0].numpy()
-sh = [sg.sharpness((np.clip(a, 0, 1) * 255).astype(np.uint8)) for a in (before3, after3)]
+sh = [float(np.abs(cv2.Laplacian(cv2.cvtColor((np.clip(a, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32), cv2.CV_32F)).mean())
+      for a in (before3, after3)]
 e3 = [float(np.abs(a - true3)[blur3].mean()) for a in (before3, after3)]
 check("closer: split for detail, truer there", "split for detail" in notes3[0] and rec3["rgb"].shape[0] == ph.vh
       and e3[1] < e3[0], f"{notes3[0].split(',')[1].strip()}; error {e3[0]:.3f} -> {e3[1]:.3f}; sharpness {sh[0]:.1f} -> {sh[1]:.1f}")

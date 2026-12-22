@@ -47,8 +47,6 @@ from ...kubakub.io_types import PlanType
 log = logging.getLogger("KUBA.regions")
 
 CATEGORY = "kubakub/2d/motion"
-SIGMAS_1 = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"   # LTX 2.5 blueprint stage 1
-SIGMAS_2 = "0.85, 0.7250, 0.4219, 0.0"                                                 # stage 2 after the x2 upscaler
 
 
 def _sigmas(text):

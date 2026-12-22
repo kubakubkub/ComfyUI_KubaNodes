@@ -133,7 +133,7 @@ try:
           and meta["K"] == 2 and "no depth connected" in report, report)
     check("the morph ends on the second picture", float(images[-1][..., 2].mean()) < float(images[0][..., 2].mean()) + 0.2
           and float((images[0] - images[-1]).abs().mean()) > 0.05)
-    check("save_ply writes the first frame's points", ply.endswith(".ply") and os.path.isfile(ply) and pc.read_ply_count(ply) == 256 * 144
+    check("save_ply writes the first frame's points", ply.endswith(".ply") and os.path.isfile(ply) and f"element vertex {256 * 144}\n".encode() in open(ply, "rb").read(512)
           and os.path.getsize(ply) > 256 * 144 * 15)
 
     clip = torch.from_numpy(tk.sample_clip(n=12, W=256, H=144))

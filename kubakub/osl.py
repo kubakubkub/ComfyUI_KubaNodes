@@ -31,7 +31,6 @@ import re
 _HEAD = re.compile(r"(?<![\w.])(shader|surface|displacement|volume)\s+(\w+)\s*\(")
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _VEC = ("color", "point", "vector", "normal")
-OSL_GLOBALS = ("P", "N", "Ng", "I", "u", "v", "dPdu", "dPdv", "time", "Ci", "dtime", "dPdtime", "Ps")
 
 # GLSL ES 3.00 words that are plain names in OSL: a variable of that name gets a _ (input -> input_)
 _GLSL_WORDS = ("input sample filter common partition active half fixed inline noinline volatile public static extern "
