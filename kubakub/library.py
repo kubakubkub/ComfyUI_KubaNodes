@@ -358,7 +358,8 @@ class Library:
         return None
 
     def add_root(self, folder: str) -> str:
-        p = os.path.realpath(save_paths.typed(folder))
+        # one of the list again (a mapped drive is stored under its server's name), else a typed folder
+        p = folder if folder in self.roots() else os.path.realpath(save_paths.typed(folder))
         if not folder or not os.path.isdir(p):
             raise ValueError(f"not a folder on this computer: {folder}")
         if os.path.dirname(p) == p:
@@ -368,7 +369,7 @@ class Library:
         return p
 
     def remove_root(self, folder: str) -> int:
-        # as it is in the list (a mapped drive is stored under its server's name), else a typed folder
+        # as in add_root
         p = folder if folder in self.roots() else os.path.realpath(save_paths.typed(folder))
         with self.lock, self.con:
             self.con.execute("DELETE FROM roots WHERE path = ?", (p,))

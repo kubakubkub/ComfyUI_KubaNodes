@@ -234,6 +234,24 @@ class FakeLibrary:
         return path.startswith("output")
 
 
+share, isdir = r"\\server\share\renders", lib.os.path.isdir      # how a folder of a mapped drive is stored
+with tempfile.TemporaryDirectory() as d_:
+    L_ = lib.Library(os.path.join(d_, "l.db"), {})
+    lib.os.path.isdir = lambda p: p == share or isdir(p)
+    try:
+        try:
+            L_.add_root(share)
+            check("a server typed into the folder field is refused", False)
+        except ValueError as e:
+            check("a server typed into the folder field is refused", "drive letter" in str(e))
+        with L_.con:
+            L_.con.execute("INSERT INTO roots VALUES (?, 0)", (share,))
+        check("a stored folder of a mapped drive can be read again and taken out", L_.add_root(share) == share
+              and L_.remove_root(share) == 0 and L_.roots() == [])
+    finally:
+        lib.os.path.isdir = isdir
+        L_.close()
+
 keep, nl._library = nl._library, lambda: FakeLibrary()
 mine, added = {"path": "output/a.png", "name": "a.png"}, {"path": "private/b.png", "name": "b.png"}
 check("this computer sees every file and its path", nl._shown(mine, True) == mine and nl._shown(added, True) == added)
