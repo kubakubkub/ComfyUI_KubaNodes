@@ -111,6 +111,14 @@ for u in (U, F):
     quiet("load images from dir, state", lambda: bil.LoadImagesFromDirWithNames.IS_CHANGED(directory=u, skip_existing_in=u))
 quiet("a network path behind a %VARIABLE%", lambda: sp.typed("%KUBA_TEST_SHARE%"))
 
+picks = os.path.join(TMP, "picks")
+os.makedirs(picks)
+meta = PngInfo()
+meta.add_text("prompt", json.dumps({"1": {"class_type": "KUBA_Versions", "inputs": {}}, "2": {
+    "class_type": "SaveImage", "inputs": {"images": ["1", 0], "filename_prefix": U}}}))
+Image.new("RGB", (8, 8)).save(os.path.join(picks, "a_00001_.png"), pnginfo=meta)
+quiet("a picked picture whose workflow saved to a server", lambda: vs.read_recipe(os.path.join(picks, "a_00001_.png"), OUT))
+
 # a 3D file that names files elsewhere: neither a server nor another folder of this computer is opened
 Image.new("RGB", (4, 4), (255, 0, 0)).save(os.path.join(TMP, "model", "tex", "red.png"))
 Image.new("RGB", (4, 4), (0, 255, 0)).save(os.path.join(TMP, "outside.png"))

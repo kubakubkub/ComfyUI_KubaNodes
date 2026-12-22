@@ -449,7 +449,7 @@ def report(versions: list[Version], axes: list[Axis], mode: str, left_out: int =
 # picks folder: a draft file knows which version it is
 # --------------------------------------------------------------------------
 
-RECIPE_KEY = "kubakub_version"          # text chunk of a PNG the node saved
+RECIPE_KEY = "kubakub_version"          # text chunk of a PNG the node saved (--disable-metadata: a .json beside it)
 
 
 def recipe(v: Version, base_rules: str | None, plan_seed: int | None, offset: int) -> dict:
@@ -513,7 +513,10 @@ def _saved_recipe(text: str, path: str, output_dir: str) -> dict | None:
         # a connected reference batch changes the list of versions, and its size is not in the file
         if m is None or isinstance(i.get("references"), list) or os.path.basename(prefix) + "_" != m.group(1):
             return None
-        folder = os.path.join(output_dir, os.path.dirname(prefix))
+        sub = os.path.dirname(prefix)
+        folder = save_paths.inside(output_dir, sub, exists=False) if sub else output_dir
+        if folder is None:                               # not in the output folder: never looked at
+            return None
 
         def same_run(k):
             p = os.path.join(folder, f"{m.group(1)}{k:05d}{m.group(3)}")
@@ -532,15 +535,57 @@ def _saved_recipe(text: str, path: str, output_dir: str) -> dict | None:
         return None
 
 
+def _checked(r, path: str) -> dict | None:
+    """A recipe read from a picture, which can come from anyone: None when it is not one (a wrong kind of value), a
+    SheetError when it names a file on a network server."""
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e18       # also not NaN
+
+    if not isinstance(r, dict):
+        return None
+    r = dict(r, label=r.get("label", ""), image=r.get("image", ""))
+    chain = r.get("chain")
+    if not (all(isinstance(r.get(k), str) for k in ("label", "rules", "reference", "image"))
+            and isinstance(r.get("base_rules"), (str, type(None))) and num(r.get("offset"))
+            and (r.get("plan_seed") is None or num(r["plan_seed"])) and isinstance(chain, list)
+            and all(isinstance(c, list) and len(c) == 2 and isinstance(c[0], str) and num(c[1]) for c in chain)):
+        return None
+    for name in (r["reference"], r["image"], *(c[0] for c in chain)):
+        try:
+            save_paths.local(name)
+        except ValueError as e:
+            raise SheetError(f"picks_folder: {os.path.basename(path)} was made with {name}: {e}") from None
+    return r
+
+
+def uses(r: dict) -> str:
+    """The files a final of this recipe reads, for the report ('' = none)."""
+    out = [f"{what} {r.get(k)}" for k, what in (("reference", "style image"), ("image", "starting image"))
+           if r.get(k) and not str(r[k]).startswith("input:")]
+    return ", ".join(out + [f"LoRA {n} at {s:g}" for n, s in r.get("chain") or []])
+
+
 def read_recipe(path: str, output_dir: str = "") -> dict | None:
-    """The version a draft file is: from the chunk the node wrote, else worked out for a draft written by
-    Save Image (needs the run's other files where they were saved). None = the file does not say."""
+    """The version a draft file is: from the chunk the node wrote or the .json beside the picture, else worked out for
+    a draft written by Save Image (needs the run's other files where they were saved). None = the file does not say."""
     import json
     info = _chunks(path)
-    if RECIPE_KEY in info:
+    text = info.get(RECIPE_KEY)
+    if text is None:
         try:
-            return json.loads(info[RECIPE_KEY])
-        except ValueError:
+            with open(os.path.splitext(path)[0] + ".json", encoding="utf-8") as f:
+                beside = json.load(f)
+            if isinstance(beside, dict) and RECIPE_KEY in beside:
+                return _checked(beside[RECIPE_KEY], path)
+        except (OSError, ValueError, RecursionError) as e:
+            if isinstance(e, SheetError):
+                raise
+    else:
+        try:
+            return _checked(json.loads(text), path)
+        except SheetError:
+            raise
+        except (ValueError, RecursionError):
             return None
     return _saved_recipe(info["prompt"], path, output_dir) if "prompt" in info else None
 
