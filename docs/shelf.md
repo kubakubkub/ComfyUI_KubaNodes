@@ -36,7 +36,9 @@ and video files and A1111 / Forge pictures.
   finishes (off by default, remembered).
 - **index a folder:** a folder of this computer (a project's renders, an old output folder) is read where it is,
   nothing is copied; its name becomes a tag; ↻ reads it again (new, changed and deleted files), × takes it out of the
-  library (the files stay). Left empty, it indexes ComfyUI's output folder. Only from the computer ComfyUI runs on.
+  library (the files stay). A numbered frame
+  sequence (24 frames or more) is one entry. 20,000 new files are read in one go; the line says how many are left, index the
+  folder again for the next ones. Left empty, it indexes ComfyUI's output folder. Only from the computer ComfyUI runs on.
 - **click a file** to inspect it: big preview (videos and sounds play), the prompts (click: copy; drag one onto a
   node, the canvas or any text box; *+ shelf* keeps it on the strip), all settings, model and LoRA chips (click: every
   file made with it), tags (add your own). **load workflow** opens the workflow the file was made with, the same as
