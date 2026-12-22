@@ -34,6 +34,9 @@ class A:
 a = A()
 # module, name, positional arguments, named arguments (None = only the name has to be there)
 CALLS = [
+    ("director.export", "FORMATS", None, None),
+    ("director.export", "Writer", (a, a, a, a, a, a), dict(alpha=False, audio=None, sr=44100)),
+    ("director.media", "ffmpeg_exe", (), {}),
     ("facade_core", "atlas_from_masks", (a, a, a), dict(base=a, patch="on_top", min_region_area=0, merge_small_regions=False)),
     ("facade_core", "reading_order", (a,), {}),
     ("facade_core", "render_preview", (a, a, a), {}),
