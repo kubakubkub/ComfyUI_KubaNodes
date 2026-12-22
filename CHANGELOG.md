@@ -4,7 +4,7 @@ Newest first. The numbered versions (0.1.1 and later) are the published ones, wr
 The dated entries below them are working notes from before the first release: file names and node names in them
 may have changed since.
 
-## Unreleased
+## 0.7.8 (2026-12-23)
 
 - **kubakub motion guide, too few steps:** a speed LoRA has only a few steps, most of them at high noise. Starting from
   a guide skips those: a 3-step H3 LoRA at repaint 0.85 was left with one step, and details turned to mush without a

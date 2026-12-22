@@ -154,19 +154,17 @@ each part needs, plus the cache and menu settings.
 
 ## What's new
 
-**0.7.7** turns one photo into a place in 3D that you can film.
+**0.7.8** makes the pack safer and faster. Please update, above all if you open workflows from other people.
 
-- **kubakub splatter** makes a gaussian splat from a single photo or a 360 panorama. Connect Flux 2 Klein and it paints
-  what the photo never saw, so the camera can go further. Start with
-  [`image_to_splat.json`](example_workflows/image_to_splat.json).
-- **kubakub splat flight** films a smooth camera flight through the splat. Look around on the node, save views, press
-  play, then render the pictures, the depth and the alpha. Start with
-  [`splat_flight.json`](example_workflows/splat_flight.json).
-- **land on photo**: the film starts and ends exactly on your facade photo, so the wall opens into depth and closes again.
-- **sound**: the splats move and light up with a song, and windows, gates or other regions can each hear their own part.
-- **dream**: flocks of splats come loose, drift on slow swirls and settle again.
+- **Safer with files from others:** what is inside workflows, pictures, models and videos is checked before it is used.
+- **Director:** undo covers everything, also sound, clips and prompts. Big matrices get a sharper preview, and frames in
+  which nothing moves are rendered only once.
+- **Timeline render** can write a long show straight into a video file or a picture sequence, without filling the RAM.
+- **Faster** masks, seams, LUTs, colour match, mask folders and tracker effects.
+- **Please check:** `layer_masks` now has one mask per layer, also for a repeated layer. If a workflow picks a mask by its
+  number after a repeated layer, the number has changed.
 
-How it all works: [splat flight](docs/splat.md).
+New in 0.7.7: a splat from one photo and a camera flight through it, see [splat flight](docs/splat.md).
 
 Older versions are in the [changelog](CHANGELOG.md).
 
