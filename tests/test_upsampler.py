@@ -223,6 +223,37 @@ def test_boxes():
     check("other models: no box table", '"bbox"' not in fa5.calls[0]["prompt"])
 
 
+def test_between_runs():
+    """The clean-up between two texts: every step ComfyUI has is done, a missing one is said once and stops nothing."""
+    import logging
+    import types
+    from kubakub import runtime
+    done, said = [], []
+    fake = {"comfy": types.ModuleType("comfy"), "comfy.memory_management": types.SimpleNamespace(aimdo_enabled=True),
+            "comfy.model_prefetch": types.SimpleNamespace(),                  # its function was renamed
+            "comfy.model_management": types.SimpleNamespace(reset_cast_buffers=lambda: done.append("cast")),
+            "comfy_aimdo": types.ModuleType("comfy_aimdo"),
+            "comfy_aimdo.model_vbar": types.SimpleNamespace(vbars_reset_watermark_limits=lambda: done.append("limits"))}
+    fake["comfy"].memory_management = fake["comfy.memory_management"]
+    was = {k: sys.modules.get(k) for k in fake}
+    ear = logging.Handler()
+    ear.emit = lambda r: said.append(r.getMessage())
+    sys.modules.update(fake)
+    runtime.log.addHandler(ear)
+    try:
+        runtime.between_runs()
+        runtime.between_runs()
+        fake["comfy.memory_management"].aimdo_enabled = False
+        runtime.between_runs()
+    finally:
+        runtime.log.removeHandler(ear)
+        for k, m in was.items():
+            sys.modules.pop(k) if m is None else sys.modules.__setitem__(k, m)
+    check("between runs: the other steps still run, the missing one is said once", done == ["cast", "limits"] * 2
+          and len(said) == 1 and "cleanup_prefetch_queues" in said[0], f"{done} {said}")
+
+
+test_between_runs()
 test_expand()
 test_regions()
 test_first_pass()

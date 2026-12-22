@@ -22,6 +22,7 @@ import torch
 
 from . import ops
 from . import region_cache as rc
+from . import runtime
 
 log = logging.getLogger("KUBA.regions")
 
@@ -97,27 +98,6 @@ def _clean(text: str) -> str:
     return text
 
 
-def _after_generate():
-    """What core does after every node (execution.py) and between its own generations (text_encoders/ace15.py):
-    with dynamic VRAM (comfy-aimdo) the decode keeps CUDA graphs and buffers sized for that one text; a second
-    generation in the same node run would replay them on another length (2026-10-16: 'index_copy_(): index out of
-    bounds', then the server stopped)."""
-    try:
-        import comfy.memory_management
-        import comfy.model_management
-        import comfy.model_prefetch
-    except Exception:  # noqa: BLE001  (tests without ComfyUI)
-        return
-    if getattr(comfy.memory_management, "aimdo_enabled", False):
-        comfy.model_prefetch.cleanup_prefetch_queues()
-        comfy.model_management.reset_cast_buffers()
-        try:
-            import comfy_aimdo.model_vbar
-            comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
-        except Exception:  # noqa: BLE001
-            pass
-
-
 def expand(upsampler, prompt: str, pictures=(), system: str = SYSTEM_EDIT) -> tuple[str, bool]:
     """(the instruction for `prompt` about `pictures` (IMAGE tensors, in order: the first image, the second ...),
     whether it came from the cache). An empty prompt stays empty."""
@@ -135,7 +115,7 @@ def expand(upsampler, prompt: str, pictures=(), system: str = SYSTEM_EDIT) -> tu
         ids = upsampler.generate(tokens, do_sample=True, max_length=MAX_TOKENS, temperature=1.0, top_k=1, top_p=0.95,
                                  min_p=0.0, repetition_penalty=1.0, presence_penalty=0.0, seed=0, mtp=False)
     finally:
-        _after_generate()
+        runtime.between_runs()
     text = _clean(upsampler.decode(ids))
     if not text:                    # nothing usable came back: the short prompt is better than none
         log.warning("[KUBA regions] upsampler gave no text for '%s'; the prompt is used as written", prompt[:60])
