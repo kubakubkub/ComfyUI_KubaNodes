@@ -12,6 +12,21 @@ def _natural(name):
     return [int(t) if i % 2 else t for i, t in enumerate(re.split(r"([0-9]+)", name))]
 
 
+def _folder(text):
+    """A folder field as the node reads it -> the folder ('' = empty). A network path is refused."""
+    from ...kubakub import save_paths
+    return save_paths.typed(text)
+
+
+def _folder_or_none(text):
+    """The same for IS_CHANGED: None when it is empty, refused or not a folder (the run says what is wrong)."""
+    try:
+        path = _folder(text)
+    except ValueError:
+        return None
+    return path if path and os.path.isdir(path) else None
+
+
 class LoadImagesFromDirWithNames:
     @classmethod
     def INPUT_TYPES(s):
@@ -28,7 +43,8 @@ class LoadImagesFromDirWithNames:
                                                       "default 1 loads one image."}),
                 "start_index": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "step": 1,
                                         "tooltip": "Which image to start at (0 = the first), counted after the "
-                                                   "name filter and skipping."}),
+                                                   "name filter and skipping. Past the last image the node "
+                                                   "stops and says so."}),
                 "load_always": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled",
                                             "tooltip": "Reload on every Queue. Off reloads only when the settings "
                                                        "or the folder's files change."}),
@@ -77,8 +93,8 @@ class LoadImagesFromDirWithNames:
             return float("NaN")
         # the settings and the folder's files (name, size, mtime): new or edited images trigger a rerun
         h = hashlib.sha256(repr(sorted((k, str(v)) for k, v in kwargs.items())).encode("utf-8", "replace"))
-        directory = kwargs.get("directory", "")
-        if not str(directory).replace("/", "\\").startswith("\\\\") and os.path.isdir(directory):
+        directory = _folder_or_none(kwargs.get("directory", ""))
+        if directory:
             for path, _, _ in cls._gather_files(cls, directory, kwargs.get("include_subfolders", True)):
                 try:
                     st = os.stat(path)
@@ -87,10 +103,10 @@ class LoadImagesFromDirWithNames:
                     pass
         # skip_existing_in: a .glb written there moves the loader on to the next image, so its .glb files
         # (name, size, mtime) are part of the state; otherwise the next Queue is cached and does nothing
-        skip = str(kwargs.get("skip_existing_in", "") or "").strip()
-        if skip:
+        if str(kwargs.get("skip_existing_in", "") or "").strip():
             h.update(b"|skip|")
-            if not skip.strip('"').replace("/", "\\").startswith("\\\\") and os.path.isdir(skip):
+            skip = _folder_or_none(kwargs["skip_existing_in"])
+            if skip:
                 try:
                     names = sorted(f for f in os.listdir(skip) if f.lower().endswith(".glb"))
                 except OSError:
@@ -134,8 +150,7 @@ class LoadImagesFromDirWithNames:
                     load_always=False, include_subfolders=True,
                     subfolder_prefix=True, name_filter="", skip_existing_in="", batch_fit="resize_to_first"):
 
-        from ...kubakub import save_paths
-        directory = save_paths.local(str(directory or "").strip().strip('"'))
+        directory = _folder(directory)
         if not directory:                                          # an empty field runs the built-in sample
             import folder_paths
             from ...kubakub import samples
@@ -166,9 +181,11 @@ class LoadImagesFromDirWithNames:
             raise FileNotFoundError(f"No images match filter '{name_filter}' in '{directory}'")
 
         # Skip already processed: check if .glb exists in output folder
-        save_paths.local(skip_existing_in)
-        if skip_existing_in.strip() and os.path.isdir(skip_existing_in.strip()):
-            out_dir = skip_existing_in.strip()
+        out_dir = _folder(skip_existing_in)
+        if out_dir and not os.path.isdir(out_dir):             # not an error: the first run of a batch makes it
+            print(f"[KubaNodes] load images from dir: skip_existing_in '{out_dir}' is not a folder (yet), so nothing "
+                  "is skipped")
+        elif out_dir:
             filtered = []
             for filepath, basename, subfolder in files:
                 name = self._make_name(basename, subfolder, subfolder_prefix)
@@ -183,7 +200,10 @@ class LoadImagesFromDirWithNames:
             raise FileNotFoundError(f"All images already processed in '{skip_existing_in}'")
 
         total = len(files)
-        actual_start = min(start_index, max(0, total - 1))
+        if start_index >= total:
+            raise FileNotFoundError(f"start_index {start_index} is past the last image: {total} image(s) to load in "
+                                    f"'{directory}', counted from 0. The folder is done, or set start_index lower.")
+        actual_start = start_index
         files_to_load = files[actual_start:]
 
         images = []

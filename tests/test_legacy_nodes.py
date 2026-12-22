@@ -89,6 +89,23 @@ try:
     check("skip loop: load_always still forces a run",
           bil.LoadImagesFromDirWithNames.IS_CHANGED(**dict(kw, load_always=True)) != bil.LoadImagesFromDirWithNames.IS_CHANGED(**dict(kw, load_always=True)))
 
+    # pasted with the quotes of Explorer's 'Copy as path', both folder fields mean the same as without
+    quoted = dict(kw, directory=f'"{tmp}"', skip_existing_in=f'"{out_dir}"')
+    q1 = bil.LoadImagesFromDirWithNames.IS_CHANGED(**quoted)
+    Image.fromarray(np.zeros((9, 9, 3), np.uint8)).save(os.path.join(tmp, "img_new.png"))
+    q2 = bil.LoadImagesFromDirWithNames.IS_CHANGED(**quoted)
+    os.remove(os.path.join(out_dir, f"{first[0]}.glb"))
+    check("quoted folders: an edited image and a removed .glb are seen", len({q1, q2, bil.LoadImagesFromDirWithNames.IS_CHANGED(**quoted)}) == 3)
+    with open(os.path.join(out_dir, f"{first[0]}.glb"), "wb") as f:
+        f.write(b"glb")
+    check("quoted folders: skip_existing_in skips", node.load_images(f'"{tmp}"', image_load_cap=1, include_subfolders=False,
+                                                                     skip_existing_in=f'"{out_dir}"')[2] == second)
+    try:
+        node.load_images(tmp, start_index=99, include_subfolders=False)
+        check("start_index past the end says so", False)
+    except FileNotFoundError as e:
+        check("start_index past the end says so", "past the last image" in str(e), str(e))
+
     # natural order of numbered names, and the built-in sample for an empty folder field
     seq_dir = os.path.join(tmp, "seq")
     os.makedirs(os.path.join(seq_dir, "shot_10"))
