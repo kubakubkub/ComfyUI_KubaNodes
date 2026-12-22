@@ -25,7 +25,7 @@ one region (unless small regions are dropped). Region ids follow reading order
 | tag_only_masks | empty | mask_folder: masks that only tag regions (see `tags`) and are no region themselves. |
 | group_by | stem | mask_folder: `stem` = file name without its trailing number (`windows_03` -> `windows`); `folder` = the subfolder name (`Windows`). Split masks always group by their own name. |
 | scope | | Optional MASK, any mode: pixels outside it are never part of a region. Must be the matrix size. |
-| output_masks (advanced) | on | Off: `masks` is a single empty mask, to save RAM when only `regions` is used. |
+| output_masks (advanced) | on | Off: `masks` is a single empty mask, to save RAM when only `regions` is used. More than 4 GB of masks (and a quarter of the free RAM) are not made; the report says so. The same switch is on the other nodes with a `region_masks` output. |
 | line_threshold (advanced) | 0.5 | line_drawing: brightness separating lines from paper. |
 | line_polarity (advanced) | auto | line_drawing: `dark_lines`, `light_lines`, or `auto` (the minority is the lines). |
 | line_gap_close_px (advanced) | 1 | line_drawing: lines are thickened by this before filling, closing gaps up to about twice this wide. Line pixels are then given back to the nearest cell. |

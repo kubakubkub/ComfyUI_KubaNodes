@@ -73,9 +73,9 @@ SETTINGS: dict[str, tuple[type | tuple, object, str]] = {
     "reference": (str, "self", "none | self | style (the style image of kubakub versions) | material (the picture on "
                                "the sampler's 'material' input, e.g. from kubakub shader, is shown to the model "
                                "instead of being the region's start): reference for the model"),
-    "lora": (str, "", "name:strength; name:strength (hook LoRA, M2)"),
+    "lora": (str, "", "not used (kept so that older plans still read): see UNUSED"),
     "region_mp": (float, 0.0, "work megapixels for the region crop, 0 = backend default"),
-    "z": (int, 0, "stacking for frame in frame"),
+    "z": (int, 0, "not used (kept so that older plans still read): see UNUSED"),
     "fif_width": (int, 0, "frame in frame: sub-generation width, 0 = from the region box"),
     "fif_height": (int, 0, "frame in frame: sub-generation height, 0 = from the region box"),
     "fif_harmonize": (float, 0.35, "frame in frame: denoise of the border harmonizing pass, 0 = off"),
@@ -101,6 +101,9 @@ ALIASES = {"negative_prompt": "negative", "neg": "negative", "positive": "prompt
            "context": "context_px", "dilate": "dilate_px", "feather": "feather_px"}
 PLAN_KEYS = {"order": (ORDERS, "plan", "processing order of the regions")}
 TEXT_KEYS = ("prompt", "negative", "lora", "video_prompt")       # these build on what a rule inherits ('+=')
+UNUSED = {"lora": "a LoRA per region is not possible: put a LoRA loader in front of the sampler (it then holds for every "
+                  "region), or compare LoRAs with kubakub versions",
+          "z": "regions do not overlap; 'order' sets which one is painted first"}
 GONE = {"material": "connect a kubakub shader to the sampler's 'material' input",      # typed shaders, never released
         "change": "connect a mask (e.g. the 'masks' of a kubakub shader) to the sampler's 'change' input",
         "finish": "put a kubakub shader after the sampler, with its picture on image0"}
@@ -309,7 +312,7 @@ def parse_rules(text: str, markers: bool = True) -> list[Section]:
             raise PlanError(f"line {n}: unknown setting '{key}'"
                             + (f"; did you mean '{hint[0]}'?" if hint else f". Known: {', '.join(known)}"))
         if op == "+=" and key not in TEXT_KEYS:
-            raise PlanError(f"line {n}: '+=' only works for prompt, negative, lora and video_prompt")
+            raise PlanError(f"line {n}: '+=' only works for prompt, negative and video_prompt")
         cur.settings.append((key, op, val, n))
     return sections
 
@@ -433,6 +436,10 @@ def resolve(table: dict, rules: str, seed: int = 0) -> dict:
             notes.append(f"region {rid} ({entry['name']}) has an empty prompt")
         out.append(entry)
 
+    for key, why in UNUSED.items():
+        lines = [line for s in rule_sections for k, _, raw, line in s.settings if k == key and raw.strip() not in ("", "0")]
+        if lines:
+            notes.append(f"line {', '.join(map(str, lines))}: '{key}' does nothing here: {why}")
     for s_i, s in enumerate(rule_sections):
         if hits[s_i] == 0:
             notes.append(f"line {s.line}: [{s.header}] matches no region")
@@ -473,8 +480,3 @@ def report(plan: dict, max_prompt: int = 70) -> str:
     for n in plan["notes"]:
         lines.append(f"note: {n}")
     return "\n".join(lines)
-
-
-def settings_help() -> str:
-    rows = [f"{k} = {d!r}  // {h}" for k, (_, d, h) in SETTINGS.items()]
-    return "\n".join(rows)

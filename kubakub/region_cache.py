@@ -117,6 +117,7 @@ class ByteLRU:
         self.bytes = 0
         self.hits = 0
         self.misses = 0
+        self.not_kept = 0                        # values that found no room since the last note()
         self._lock = threading.Lock()
 
     def __len__(self) -> int:
@@ -141,7 +142,10 @@ class ByteLRU:
             self.hits += 1
             return hit[0]
 
-    def put(self, key, value, owners=()) -> bool:
+    def put(self, key, value, owners=(), keep=()) -> bool:
+        """Stores value; the least recently used entries make room, but never those in keep (the keys the running job
+        has used or stored: a job that visits its regions in the same order each time would drop each one just before
+        it is needed again). Without room beside them the value is not stored."""
         if self.max_bytes <= 0 or key is None:
             return False
         try:
@@ -150,14 +154,25 @@ class ByteLRU:
             return False
         size = nbytes(value)
         if size > self.max_bytes:
+            self.not_kept += 1
             return False
         with self._lock:
             if key in self._d:
                 self._drop(key)
             for k in [k for k, v in self._d.items() if not self._alive(v[1])]:
                 self._drop(k)
-            while self._d and self.bytes + size > self.max_bytes:
-                self._drop(next(iter(self._d)))
+            go, room = [], self.max_bytes - self.bytes
+            for k, v in self._d.items():
+                if room >= size:
+                    break
+                if k not in keep:
+                    go.append(k)
+                    room += v[2]
+            if room < size:
+                self.not_kept += 1
+                return False
+            for k in go:
+                self._drop(k)
             self._d[key] = (value, refs, size)
             self.bytes += size
         return True
@@ -171,10 +186,17 @@ class ByteLRU:
         with self._lock:
             self._d.clear()
             self.bytes = 0
-            self.hits = self.misses = 0
+            self.hits = self.misses = self.not_kept = 0
 
     def stats(self) -> str:
         return f"{self.name}: {len(self._d)} entries, {self.bytes / 2 ** 20:.0f} MB"
+
+
+def results_note() -> str:
+    """The state of RESULTS for a node's report, and whether results found no room since the last note."""
+    n, RESULTS.not_kept = RESULTS.not_kept, 0
+    return RESULTS.stats() + (f"\ncache full: {n} result(s) were not kept and are sampled again next time. Raise "
+                              f"region_cache_mb in kubakub.ini (now {RESULTS.max_bytes / 2 ** 20:.0f})" if n else "")
 
 
 RESULTS = ByteLRU("region results", _env_mb("region_cache_mb", 4096) * 2 ** 20)
@@ -186,10 +208,12 @@ CONDS = ByteLRU("conditionings", _env_mb("cond_cache_mb", 2048) * 2 ** 20)
 # --------------------------------------------------------------------------
 
 class RunCache:
-    """The RESULTS cache seen from one run of one adapter: a base key (family, schedule, model identities)."""
+    """The RESULTS cache seen from one run of one adapter: a base key (family, schedule, model identities) and the
+    keys used so far, which stay in the cache. used: one set for several runs that belong together (all versions)."""
 
-    def __init__(self, adapter, store: ByteLRU = RESULTS):
+    def __init__(self, adapter, store: ByteLRU = RESULTS, used: set | None = None):
         self.store = store
+        self.used = set() if used is None else used
         self.owners = [getattr(adapter, a, None) for a in ("model", "clip", "vae")]
         self.base = (type(adapter).__name__, getattr(adapter, "family", ""), getattr(adapter, "schedule", ""),
                      int(getattr(adapter, "grid", 0)), getattr(adapter, "core_scheduler", ""),
@@ -206,19 +230,21 @@ class RunCache:
             self.misses += 1
         else:
             self.hits += 1
+            self.used.add(key)
         return v
 
     def put(self, key, value) -> None:
-        self.store.put(key, value, self.owners)
+        if self.store.put(key, value, self.owners, self.used):
+            self.used.add(key)
 
 
-def run_cache(adapter, enabled: bool = True) -> RunCache | None:
+def run_cache(adapter, enabled: bool = True, used: set | None = None) -> RunCache | None:
     """A RunCache for this adapter, or None when caching is off or the adapter has no model and vae to key on."""
     if not enabled or RESULTS.max_bytes <= 0:
         return None
     if getattr(adapter, "model", None) is None or getattr(adapter, "vae", None) is None:
         return None
-    return RunCache(adapter)
+    return RunCache(adapter, used=used)
 
 
 def cached_cond(clip, kind: str, text: str, image: torch.Tensor | None, encode):
@@ -233,8 +259,3 @@ def cached_cond(clip, kind: str, text: str, image: torch.Tensor | None, encode):
     if key is not None:
         CONDS.put(key, cond, (clip,))
     return cond
-
-
-def clear_all() -> None:
-    RESULTS.clear()
-    CONDS.clear()

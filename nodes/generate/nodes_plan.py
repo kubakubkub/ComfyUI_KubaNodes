@@ -226,9 +226,9 @@ class KUBA_RegionPrompt(io.ComfyNode):
                              tooltip="Another number = another result (region seeds and {a|b} choices). With a "
                                      "'plan' connected, the seed of the last node in the chain counts."),
                 io.String.Input("more", multiline=True, default="", optional=True, advanced=True, dynamic_prompts=False,
-                                placeholder="lora = name:0.8\nanimate = on",
+                                placeholder="feather_px = 12\nanimate = on",
                                 tooltip="Other settings for these regions, one  key = value  per line: negative, "
-                                        "lora, reference, color_match, feather_px, animate, video_prompt ... (the "
+                                        "reference, color_match, feather_px, animate, video_prompt ... (the "
                                         "list is in docs/generate.md). Empty = the usual values."),
                 io.Image.Input("image", optional=True,
                                tooltip="Background for the preview (the matrix). Another size than the regions is "

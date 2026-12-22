@@ -141,8 +141,48 @@ def test_lru():
 # the result cache
 # --------------------------------------------------------------------------
 
+def test_full_cache():
+    """Room for 10 results and 11 regions, visited in the same order every time: 10 are reused, not none."""
+    size, owner = 4000 + 256, Thing()
+    store = rc.ByteLRU("t", 10 * size)
+    ad = Thing()
+    ad.model = ad.clip = ad.vae = owner
+
+    def job(names, used=None):
+        c = rc.RunCache(ad, store, used)
+        for k in names:
+            if c.get(c.key(k)) is None:
+                c.put(c.key(k), torch.zeros(1000))
+        return c.hits
+    ten, eleven = list(range(10)), list(range(11))
+    job(ten)
+    check("full cache: everything that fits is reused", job(ten) == 10 and store.not_kept == 0)
+    check("full cache: one more than fits still reuses the rest", (job(eleven), job(eleven)) == (10, 10) and store.not_kept == 2)
+    check("full cache: a changed region takes the place of its old result", job([0, 1, 2, "new", *range(4, 10)]) == 9
+          and job([0, 1, 2, "new", *range(4, 10)]) == 10 and len(store) == 10)
+    check("full cache: another job's old results make room", job([f"b{i}" for i in range(10)]) == 0 and job([f"b{i}" for i in range(10)]) == 10)
+    a, b = [f"a{i}" for i in ten], [f"b{i}" for i in ten]
+    for _ in range(3):
+        used = set()
+        hits = job(a, used) + job(b, used)
+    check("versions share one set of used results: the second does not push out the first", hits == 10, str(hits))
+    old = rc.RESULTS.max_bytes, rc.RESULTS.not_kept
+    try:
+        rc.RESULTS.max_bytes, rc.RESULTS.not_kept = 5 * 2 ** 20, 3
+        first, second = rc.results_note(), rc.results_note()
+    finally:
+        rc.RESULTS.max_bytes, rc.RESULTS.not_kept = old
+    check("the report says that the cache is full, once", "3 result(s) were not kept" in first and "region_cache_mb" in first
+          and "now 5" in first and "cache full" not in second, first)
+
+
+def clear_all():
+    rc.RESULTS.clear()
+    rc.CONDS.clear()
+
+
 def test_result_cache():
-    rc.clear_all()
+    clear_all()
     model, clip, vae = Thing(), Thing(), Thing()
     plan = make_plan()
 
@@ -210,7 +250,7 @@ def test_result_cache():
 
 
 def test_fif_cache():
-    rc.clear_all()
+    clear_all()
     model, clip, vae = Thing(), Thing(), Thing()
     rules = ("[default]\nstrategy = keep\n[W_1]\nstrategy = frame_in_frame\nprompt = red room\nfif_harmonize = 0.3\n"
              "fif_border_px = 12\n[W_2]\nstrategy = frame_in_frame\nprompt = blue room\nfif_harmonize = 0\n")
@@ -226,7 +266,7 @@ def test_fif_cache():
 
 
 def test_prefetch_cache():
-    rc.clear_all()
+    clear_all()
     model, clip, vae = Thing(), Thing(), Thing()
     plan = make_plan()
     ref, _, _ = run(StubPrefetch(model, clip, vae), plan, use_cache=False)
@@ -344,7 +384,7 @@ class StubClip:
 
 
 def test_cond_cache():
-    rc.clear_all()
+    clear_all()
     ad = _import_adapters()
     model = Thing()
     model.model_options = {"transformer_options": {"qwen_image21_cache": {"device": "gpu"}}}
@@ -417,7 +457,7 @@ def test_vector_output_node():
 
 
 if __name__ == "__main__":
-    for t in (test_lru, test_result_cache, test_fif_cache, test_prefetch_cache, test_cpu_identical, test_cond_cache,
+    for t in (test_lru, test_full_cache, test_result_cache, test_fif_cache, test_prefetch_cache, test_cpu_identical, test_cond_cache,
               test_vector_output_node):
         t()
     print()

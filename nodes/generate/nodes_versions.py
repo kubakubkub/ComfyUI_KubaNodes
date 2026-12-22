@@ -217,6 +217,12 @@ class KUBA_Versions(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, versions="", quality="", picks_folder="", **kwargs):
+        # the drafts in the picks folder and the pictures named in the sheet can change without any input changing
+        picks = (picks_folder or "").strip().strip('"') if quality == "final" else ""
+        return vs.files_stamp(versions or "", picks)
+
+    @classmethod
     def execute(cls, model, clip, vae, plan, image, versions, mode, quality, pick, max_versions, seed,
                 draft_mp, final_denoise, draft_long_edge, references=None, count=0, sheet_columns=0,
                 steps=0, sampler_name="euler", scheduler="auto", picks_folder="",
@@ -363,7 +369,7 @@ class KUBA_Versions(io.ComfyNode):
         # versions of one LoRA after each other: the model is patched once per LoRA
         run_order = sorted(todo, key=lambda v: (str(v.chain).lower(), v.number))
         pbar = comfy.utils.ProgressBar(len(run_order))
-        outs, lines = {}, []
+        outs, lines, used = {}, [], set()           # used: what these versions take from the cache stays in it
         t_all = time.perf_counter()
         for n, v in enumerate(run_order):
             comfy.model_management.throw_exception_if_processing_interrupted()
@@ -376,7 +382,7 @@ class KUBA_Versions(io.ComfyNode):
                                              st.SamplerSettings(**settings), dw, dh), []
             else:
                 canvas, changed, results = st.run_plan(
-                    ad, start_of(v)[1], plans[v.number], st.SamplerSettings(style=style_of(v), **settings),
+                    ad, start_of(v)[1], plans[v.number], st.SamplerSettings(style=style_of(v), **settings), cache_used=used,
                     check_interrupt=comfy.model_management.throw_exception_if_processing_interrupted)
             note = ", whole picture" if v.number in free else ""
             if unify > 0 and v.number not in drafts:
@@ -384,7 +390,7 @@ class KUBA_Versions(io.ComfyNode):
                 canvas, _ = seams.refine_tiles(
                     ad, canvas, plans[v.number], denoise=unify, whole=True,
                     seed=int(plans[v.number].plan["seed"]), steps=steps, sampler_name=sampler_name,
-                    scheduler="simple", cfg=cfg, cache=rc.run_cache(ad),
+                    scheduler="simple", cfg=cfg, cache=rc.run_cache(ad, used=used),
                     style=st.StyleReference(ad, style_of(v), 1.0) if style_of(v) is not None else None,
                     check_interrupt=comfy.model_management.throw_exception_if_processing_interrupted)
                 note += f", unify {unify:g}"
@@ -405,7 +411,7 @@ class KUBA_Versions(io.ComfyNode):
                     ad, up, full_plans[v.number], denoise=final_denoise, tile_px=1024,
                     seed=int(full_plans[v.number].plan["seed"]), steps=steps, sampler_name=sampler_name,
                     scheduler="simple", cfg=cfg,
-                    style=style, cache=rc.run_cache(ad),
+                    style=style, cache=rc.run_cache(ad, used=used),
                     progress=lambda i, n: tiles.update_absolute(i, n),
                     check_interrupt=comfy.model_management.throw_exception_if_processing_interrupted)
                 note += ", " + tile_lines[0]
@@ -433,7 +439,7 @@ class KUBA_Versions(io.ComfyNode):
         else:
             report = [vs.report(all_versions, axes, mode, left_out, picked if pick.strip() else None)]
         report += ["", f"{quality}: {len(numbers)} version(s) at {ow}x{oh} in {time.perf_counter() - t_all:.1f}s; "
-                       f"cache {rc.RESULTS.stats()}"]
+                       f"cache {rc.results_note()}"]
         if only and painted is not None:
             report += [f"only = {only}: {painted} region(s) painted, the others stay as they are"
                        + ("; the chosen regions all stay as they are (keep), nothing was painted" if painted == 0 else "")]

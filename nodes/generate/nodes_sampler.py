@@ -211,10 +211,10 @@ class KUBA_RegionSampler(io.ComfyNode):
             progress=(lambda i, n: pbar.update_absolute(i, n)) if pbar else None,
             check_interrupt=stop, change=mat.change, material=mat.reference, upsampler=upsampler,
             first_pass=float(first_pass or 0.0), regions_after=not whole_only)
-        report = (f"adapter {ad.family}, grid {ad.grid}, schedule {ad.schedule}; cache {rc.RESULTS.stats()}\n"
+        report = (f"adapter {ad.family}, grid {ad.grid}, schedule {ad.schedule}; cache {rc.results_note()}\n"
                   + st.results_report(results) + "".join(f"\n{line}" for line in mat.lines)
                   + "".join(f"\nnote: {n}" for n in notes))
-        log.info("[KUBA regions] %s", report.splitlines()[1])
+        log.info("[KUBA regions] %s", st.results_report(results).splitlines()[0])
         return io.NodeOutput(out, changed, report)
 
 

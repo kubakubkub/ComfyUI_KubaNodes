@@ -484,6 +484,29 @@ def pick_files(folder: str) -> list[str]:
     return [os.path.join(folder, f) for f in files]
 
 
+def files_stamp(sheet: str, picks: str = "") -> str:
+    """Names, sizes and times of the files a run reads: the images of the picks folder and the pictures the sheet names
+    under [reference] and [image]. A mistake in the sheet or the folder is left for the run to report."""
+    files = []
+    try:
+        files += pick_files(picks) if picks else []
+    except (SheetError, OSError):
+        pass
+    try:
+        named = {f for a in parse_sheet(sheet, 1, 1) for o in a.options for f in (o.reference, o.image)}
+        files += sorted(f for f in named if f and not f.startswith("input:"))
+    except SheetError:
+        pass
+    out = []
+    for f in files:
+        try:
+            st = os.stat(save_paths.local(f))
+            out.append(f"{f}|{st.st_size}|{st.st_mtime_ns}")
+        except (OSError, ValueError):
+            out.append(f)
+    return "\n".join(out)
+
+
 def _chunks(path: str) -> dict:
     from PIL import Image
     try:
