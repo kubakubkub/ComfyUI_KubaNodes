@@ -751,6 +751,7 @@ def _routes():
             body = await request.json()
         except Exception:  # noqa: BLE001
             body = {}
+        body = body if isinstance(body, dict) else {}
         import asyncio                                # off the server's own thread: a long text must not hold up the UI
         return web.json_response(await asyncio.get_running_loop().run_in_executor(
             None, shader_info, str(body.get("preset") or ""), str(body.get("code") or ""), str(body.get("controls") or "")))
@@ -761,6 +762,7 @@ def _routes():
             body = await request.json()
         except Exception:  # noqa: BLE001
             body = {}
+        body = body if isinstance(body, dict) else {}
         moving = bool(body.get("moving"))
         try:
             data = await asyncio.get_running_loop().run_in_executor(

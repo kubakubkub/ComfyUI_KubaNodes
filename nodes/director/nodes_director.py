@@ -250,23 +250,28 @@ def _source_video(ref):
     return _input_path(name) if name and md.is_video(name) else None
 
 
-PATHS_OFF = ("files by path are off while ComfyUI listens on the network (--listen). Put the file into ComfyUI's input "
-             "folder, or allow it with  remote_paths = on  in kubakub.ini [settings]")
+PATHS_OFF = ("files by path are off while ComfyUI is open to other computers (--listen, a tunnel). Put the file into "
+             "ComfyUI's input folder, or allow it with  remote_paths = on  in kubakub.ini [settings]")
 
 
-def _route_paths_ok():
-    """May a request to the window's routes name a file by its path ('path:...', hdri_file)? Yes on this computer
-    only; with --listen only when kubakub.ini says remote_paths = on. A workflow that runs is not affected."""
-    return kst.route_paths_ok()
+def _route_paths_ok(request):
+    """May this request to the window's routes name a file by its path ('path:...', hdri_file)? See
+    settings.route_paths_ok. A workflow that runs is not affected."""
+    return kst.route_paths_ok(request)
 
 
 def _doc_names_paths(doc):
-    """Does a document sent to a route read files by path (video / image sources 'path:...', a light's HDRI)?"""
+    """Does a document sent to a route read files by path (video / image sources 'path:...', also of one piece of a
+    video layer, a light's HDRI)?"""
     doc = doc if isinstance(doc, dict) else {}
     for L in doc.get("layers") or []:
         if not isinstance(L, dict):
             continue
         lt = L.get("light") if isinstance(L.get("light"), dict) else {}
+        m = L.get("media") if isinstance(L.get("media"), dict) else {}
+        pieces = m.get("segments") if isinstance(m.get("segments"), list) else []
+        if any(str(s.get("file") or "").startswith("path:") for s in pieces if isinstance(s, dict)):
+            return True
         if str(L.get("source") or "").startswith("path:") or str(lt.get("hdri_file") or "").strip():
             return True
     pm = doc.get("projection_mask") if isinstance(doc.get("projection_mask"), dict) else {}
@@ -1255,7 +1260,7 @@ def _register_routes():
             if last is None or last.get("scene") is None:
                 return web.json_response({"error": "run the workflow once with a scene connected to the director"}, status=409)
             doc = body.get("doc") or {}
-            if _doc_names_paths(doc) and not _route_paths_ok():
+            if _doc_names_paths(doc) and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
             for L in doc.get("layers") or []:          # a light's HDRI: a file on this computer, never a network share
                 lt = L.get("light") if isinstance(L, dict) and isinstance(L.get("light"), dict) else None
@@ -1286,7 +1291,7 @@ def _register_routes():
         import asyncio
         try:
             name = str((await request.json()).get("source") or "")        # 'file:<name in input/>' or 'path:<file>'
-            if name.startswith("path:") and not _route_paths_ok():
+            if name.startswith("path:") and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
             path = _source_video(name)
             if not path:
@@ -1324,7 +1329,7 @@ def _register_routes():
                 return web.json_response({"error": "run the workflow once, then set the projection mask"}, status=409)
             notes = []
             doc = {"projection_mask": dict(body.get("pm") or {}, on=True)}
-            if _doc_names_paths(doc) and not _route_paths_ok():
+            if _doc_names_paths(doc) and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
             m = await asyncio.get_running_loop().run_in_executor(None, projection_mask, doc, last["scene"], last["W"], last["H"], notes)
             if m is None:

@@ -85,16 +85,10 @@ def thumb(path: str, out: str, size: int = 320) -> bool:
     return False
 
 
-_FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "CF-Ray")
-
-
 def _local(request) -> bool:
-    """The request comes from this computer. A tunnel or proxy (cloudflared, as in the Colab notebook) also connects
-    from 127.0.0.1, so the address alone is not enough: no with --listen, and no when it was passed on."""
+    """The request comes from this computer (the one rule of the pack's routes, settings.from_this_computer)."""
     from ... import settings
-    if settings.reachable_from_outside() or any(h in request.headers for h in _FORWARDED):
-        return False
-    return (request.remote or "") in ("127.0.0.1", "::1", "localhost")
+    return settings.from_this_computer(request)
 
 
 def _shown(r, own: bool):
