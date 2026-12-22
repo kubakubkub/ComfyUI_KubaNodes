@@ -199,7 +199,7 @@ if os.path.isfile(os.path.join(COMFY, "comfy_api", "latest", "__init__.py")):
           str(lands))
     node = __import__("shutil").which("node")
     if node:
-        with open(os.path.join(ROOT, "web", "kubakub_splat.js"), encoding="utf-8") as fh:
+        with open(os.path.join(os.path.dirname(HERE), "web", "kubakub_splat.js"), encoding="utf-8") as fh:
             src = fh.read()
         src = src[src.index("  function landing() {"):src.index("  function dreaming() {")]
         run = __import__("subprocess").run([node, "-e", "let use, w, land; const plan = () => ({ use }), val = () => w, st = { get meta() { return land && { land }; } };" + src
