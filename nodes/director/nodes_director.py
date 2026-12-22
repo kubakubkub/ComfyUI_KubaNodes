@@ -1317,6 +1317,7 @@ def sequence_size(S, scale):
 def sequence_stream(S, scale, first=0):
     """A director's frames one after the other (from `first` on), rendered a little ahead in a thread and never kept:
     for a long show written into a file. Closing the generator stops the render."""
+    import contextvars
     import queue
     import threading
     q, stop = queue.Queue(maxsize=4), threading.Event()
@@ -1346,7 +1347,8 @@ def sequence_stream(S, scale, first=0):
             except GeneratorExit:
                 pass
 
-    th = threading.Thread(target=run, daemon=True, name="kuba-director-stream")
+    # in this node's context: Stop then also ends a Blender render in the thread
+    th = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True, name="kuba-director-stream")
     th.start()
     try:
         while True:
@@ -1521,6 +1523,7 @@ def _diffuse_crop(uid, last, doc, layer_id, box):
     doc = json.loads(json.dumps(doc))
     if _TRACKS.get(uid) and not doc.get("tracks"):
         doc["tracks"] = _TRACKS[uid]
+    _repeat_sizes(doc, sources)
     if any(isinstance(L, dict) and L.get("motion") for L in doc.get("layers", [])):
         doc = rd.animate(doc, rd.timeline(doc)["time"], motion_context(doc))
     sources = MediaFrames({0: (doc, rd.timeline(doc)["time"])}, 1.0, notes).sources(0, sources)
