@@ -40,6 +40,7 @@ import numpy as np
 
 from .director import blend as bl
 from .optional import need
+from .tracking import hex_or, like, num_or
 
 STATE_WORDS = ["INPUT", "PROCESS", "STABLE", "ARCHIVED"]
 
@@ -83,6 +84,35 @@ PRESETS = {
 }
 
 
+ENTRY_NUM = ("width", "size", "opacity", "distance", "k", "length", "fill", "depth_scale", "span_fade", "count", "delay", "amount", "from",
+             "to", "block")
+ENTRY_TEXT = ("type", "mode", "shape", "style", "at", "hub", "blend", "text")
+ENTRY_FLAG = ("dash", "fade", "same_kind", "same_depth")
+
+
+def entry(e: dict) -> dict:
+    """A mark, line set, inside or depth entry with only what it can hold; a wrong value is left out (= its default).
+    = entryOf() in web/kubakub_track.js"""
+    out = {}
+    for k, v in e.items():
+        q = None
+        if k in ENTRY_NUM:
+            q = num_or(v)
+        elif k in ENTRY_TEXT:
+            q = str(v) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None
+        elif k in ENTRY_FLAG:
+            q = v if isinstance(v, bool) else num_or(v) if k == "same_depth" else bool(v) if isinstance(v, (int, float)) else None
+        elif k in ("colour", "near", "far"):
+            q = v if v == "track" else hex_or(v)
+        elif k == "kinds":
+            q = [x for x in v if isinstance(x, str)] if isinstance(v, list) else None
+        elif k == "span":
+            q = v if isinstance(v, list) and len(v) == 2 and all(not isinstance(x, str) and num_or(x) is not None for x in v) else None
+        if q is not None:
+            out[k] = q
+    return out
+
+
 def look(raw) -> dict:
     """The node's look text merged over DEFAULT_LOOK (lists replace, dicts merge); a preset name is a look too."""
     if isinstance(raw, str) and raw.strip() in PRESETS:
@@ -92,14 +122,16 @@ def look(raw) -> dict:
     except json.JSONDecodeError:
         got = {}
     out = copy.deepcopy(DEFAULT_LOOK)
-    for k, v in (got or {}).items():
-        if isinstance(out.get(k), dict) and isinstance(v, dict):
-            out[k].update(v)
-        elif k in out:
-            out[k] = v
-    out["states"] = {**DEFAULT_LOOK["states"], **(out.get("states") or {})}
-    out["stamp"] = {**DEFAULT_LOOK["stamp"], **(out.get("stamp") or {})}
-    out["sound"] = {**DEFAULT_LOOK["sound"], **(out.get("sound") if isinstance(out.get("sound"), dict) else {})}
+    for k, v in got.items() if isinstance(got, dict) else ():
+        if k not in out:
+            continue
+        if isinstance(out[k], list):
+            if isinstance(v, list):
+                out[k] = [entry(e) for e in v if isinstance(e, dict)]
+        elif k == "stamp" and isinstance(v, dict):    # its blend, span and fade are not in the defaults
+            out[k] = {**entry(v), **like(out[k], v)}
+        else:
+            out[k] = like(out[k], v)
     return out
 
 

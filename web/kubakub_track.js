@@ -170,15 +170,46 @@ export function styled(a, b, style) {
     return out; }
   return [a, b];
 }
+// A workflow can come from anyone and its settings end up in the panel's HTML: every value takes the kind its default
+// has (a number, a #rrggbb colour, a text ...), anything else is the default; the templates escape on top of that.
+const isDict = v => !!v && typeof v === "object" && !Array.isArray(v), HEX6 = /^#[0-9a-f]{6}$/i;
+export const numOr = (v, d) => { const n = typeof v === "string" && v.trim() ? +v : v; return typeof n === "number" && Number.isFinite(n) ? n : d; };
+export const hexOr = (v, d) => (typeof v === "string" && HEX6.test(v) ? v : d);
+export function like(d, v) {                       // = tracking.like()
+  if (typeof d === "number") return numOr(v, d);
+  if (typeof d === "boolean") return typeof v === "boolean" || typeof v === "number" ? !!v : d;
+  if (typeof d === "string") return HEX6.test(d) ? hexOr(v, d) : typeof v === "string" || typeof v === "number" ? String(v) : d;
+  if (Array.isArray(d)) return Array.isArray(v) ? v.filter(e => typeof e === "string" || (Array.isArray(e) && e.every(x => typeof x === "number"))) : d;
+  if (!isDict(d)) return v;
+  const out = { ...d }; if (isDict(v)) for (const k of Object.keys(v)) if (Object.hasOwn(d, k)) out[k] = like(d[k], v[k]);
+  return out;
+}
+const ENTRY_NUM = ["width", "size", "opacity", "distance", "k", "length", "fill", "depth_scale", "span_fade", "count", "delay", "amount", "from", "to", "block"];
+const ENTRY_TEXT = ["type", "mode", "shape", "style", "at", "hub", "blend", "text"], ENTRY_FLAG = ["dash", "fade", "same_kind", "same_depth"];
+export function entryOf(e) {                       // = trackdraw.entry(): a mark / line / inside / depth entry, only what it can hold
+  const out = {};
+  for (const [k, v] of Object.entries(e)) {
+    let q;
+    if (ENTRY_NUM.includes(k)) q = numOr(v);
+    else if (ENTRY_TEXT.includes(k)) q = typeof v === "string" || typeof v === "number" ? String(v) : undefined;
+    else if (ENTRY_FLAG.includes(k)) q = typeof v === "boolean" ? v : k === "same_depth" ? numOr(v) : typeof v === "number" ? !!v : undefined;
+    else if (["colour", "near", "far"].includes(k)) q = v === "track" ? v : hexOr(v);
+    else if (k === "kinds") q = Array.isArray(v) ? v.filter(x => typeof x === "string") : undefined;
+    else if (k === "span") q = Array.isArray(v) && v.length === 2 && v.every(x => typeof x === "number" && Number.isFinite(x)) ? v : undefined;
+    if (q !== undefined) out[k] = q;
+  }
+  return out;
+}
 export function lookOf(raw, presets, def) {        // = trackdraw.look()
   if (typeof raw === "string" && presets?.[raw.trim()]) raw = presets[raw.trim()];
   let got = {}; try { got = typeof raw === "string" ? (raw.trim() ? JSON.parse(raw) : {}) : raw || {}; } catch { got = {}; }
   const out = JSON.parse(JSON.stringify(def || {}));
   for (const [k, v] of Object.entries(got || {})) {
-    if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k]) && v && typeof v === "object" && !Array.isArray(v)) Object.assign(out[k], v);
-    else if (k in out) out[k] = v;
+    if (!Object.hasOwn(out, k)) continue;
+    if (Array.isArray(out[k])) { if (Array.isArray(v)) out[k] = v.filter(isDict).map(entryOf); }
+    else out[k] = k === "stamp" && isDict(v) ? { ...entryOf(v), ...like(out[k], v) } : like(out[k], v);
   }
-  out.states = { ...(def?.states || {}), ...(out.states || {}) }; out.stamp = { ...(def?.stamp || {}), ...(out.stamp || {}) };
+  out.states ||= {}; out.stamp ||= {};            // no defaults yet (the server has not answered)
   return out;
 }
 
@@ -393,7 +424,7 @@ function style() {
 export function hideWidget(w) { if (!w) return; w.hidden = true; w.computeSize = () => [0, -4]; if (w.element) w.element.style.display = "none"; if (w.inputEl) w.inputEl.style.display = "none"; }
 export const viewURL = m => api.apiURL(`/view?filename=${encodeURIComponent(m.filename)}&subfolder=${encodeURIComponent(m.subfolder || "")}&type=${encodeURIComponent(m.type || "temp")}`);
 export const frameURL = (side, i) => api.apiURL(`/view?filename=${pad(i, 5)}.jpg&subfolder=${encodeURIComponent(side.subfolder)}&type=${encodeURIComponent(side.type || "temp")}`);
-export const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+export const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 // a row with a label: everything after the label goes into its own wrapping box (.kv), so a long row wraps under
 // its pills and not under the label; kept up to date while the rows are rebuilt (also for kubakub_pointcloud.js)
 export function tidyRows(root) {
@@ -483,9 +514,7 @@ function trackerUI(node) {
     if (need !== el.kktNeed) { el.kktNeed = need; node.graph?.setDirtyCanvas(true, true); } };
   const belowRO = new ResizeObserver(measure); below.forEach(c => belowRO.observe(c));
   const getS = () => { let s = {}; try { s = JSON.parse(W_("settings")?.value || "{}") || {}; } catch { s = {}; }
-    const d = SERVER?.defaults || {}; const out = JSON.parse(JSON.stringify(d));
-    for (const [k, v] of Object.entries(s)) { if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k]) && v && typeof v === "object") Object.assign(out[k], v); else out[k] = v; }
-    return out; };
+    const d = SERVER?.defaults || {}; return Object.keys(d).length ? like(d, s) : isDict(s) ? s : {}; };   // no defaults yet (the server has not answered): as it is, the rows escape
   const setS = s => { const w = W_("settings"); if (!w) return; const v = JSON.stringify(s); if (w.value === v) return; w.value = v; w.callback?.(v); node.graph?.setDirtyCanvas(true, true); st.probe = st.err = null; render(); draw(); };
   new ResizeObserver(() => { const d = Math.min(devicePixelRatio || 1, 2); cv.width = Math.max(10, stage.clientWidth * d); cv.height = Math.max(10, stage.clientHeight * d); draw(); }).observe(stage);
   async function load() {
@@ -525,12 +554,12 @@ function trackerUI(node) {
       `${st.data?.tracks?.length ?? 0} tracks · ${m.n} frames ${m.W}×${m.H}`;
     if (s.motif?.on) {                                // the clicked motif points on this frame
       ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
-      for (const [pt, x, y, pos] of s.motif.points || []) if (pt === player.t) { ctx.fillStyle = pos ? ORANGE : "#ff3b30"; ctx.beginPath(); ctx.arc(f.ox + x * m.W * f.k, f.oy + y * m.H * f.k, 5 * D, 0, 7); ctx.fill(); }
+      for (const [pt, x, y, pos] of [].concat(s.motif.points || []).filter(Array.isArray)) if (pt === player.t) { ctx.fillStyle = pos ? ORANGE : "#ff3b30"; ctx.beginPath(); ctx.arc(f.ox + x * m.W * f.k, f.oy + y * m.H * f.k, 5 * D, 0, 7); ctx.fill(); }
       ctx.restore(); }
   }
   // finder settings (pills and sliders)
   const set = el.querySelector("[data-set]"); stop(set);
-  const slider = (path, label, min, max, step, val, fmt = v => v) => `<div class="kkt-row"><span class="k">${label}</span><input type="range" data-p="${path}" min="${min}" max="${max}" step="${step}" value="${val}"><span class="v">${fmt(val)}</span></div>`;
+  const slider = (path, label, min, max, step, val, fmt = v => v) => `<div class="kkt-row"><span class="k">${label}</span><input type="range" data-p="${path}" min="${min}" max="${max}" step="${step}" value="${esc(val)}"><span class="v">${esc(fmt(val))}</span></div>`;
   function render() {
     const s = getS(), S = SERVER || {};
     const on = k => s[k]?.on;
@@ -686,18 +715,18 @@ function drawUI(node) {
     new ResizeObserver(() => { const d = Math.min(devicePixelRatio || 1, 2); bcv.width = Math.max(10, bstage.clientWidth * d); bcv.height = Math.max(10, bstage.clientHeight * d); view(); }).observe(bstage);
     const kindsHere = () => [...new Set((st.data?.tracks || []).map(t => t.kind))];
     const hasZ = () => (st.data?.tracks || []).some(t => t.z?.length);
-    const colourRow = (path, v) => `<div class="kkt-row"><span class="k">colour</span>${PALETTE.map(c => `<button class="sw" data-set="${path}" data-val="${c}" style="background:${c}" aria-pressed="${v === c}"></button>`).join("")}<button data-set="${path}" data-val="track" aria-pressed="${v === "track"}" title="each thing in its own colour">own</button><input type="color" data-in="${path}" value="${/^#[0-9a-f]{6}$/i.test(v || "") ? v : "#ffffff"}"></div>`;
-    const range = (path, label, min, max, step, v) => `<div class="kkt-row"><span class="k">${label}</span><input type="range" data-in="${path}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="v">${v}</span></div>`;
+    const colourRow = (path, v) => `<div class="kkt-row"><span class="k">colour</span>${PALETTE.map(c => `<button class="sw" data-set="${path}" data-val="${c}" style="background:${c}" aria-pressed="${v === c}"></button>`).join("")}<button data-set="${path}" data-val="track" aria-pressed="${v === "track"}" title="each thing in its own colour">own</button><input type="color" data-in="${path}" value="${hexOr(v, "#ffffff")}"></div>`;
+    const range = (path, label, min, max, step, v) => `<div class="kkt-row"><span class="k">${label}</span><input type="range" data-in="${path}" min="${min}" max="${max}" step="${step}" value="${esc(v)}"><span class="v">${esc(v)}</span></div>`;
     const pills = (path, label, opts, v) => `<div class="kkt-row"><span class="k">${label}</span>${opts.map(o => `<button data-set="${path}" data-val="${esc(o)}" aria-pressed="${String(v) === String(o)}">${esc(o)}</button>`).join("")}</div>`;
     const toggle = (path, label, v, tip = "") => `<button data-tog="${path}" aria-pressed="${!!v}" title="${esc(tip)}">${label}</button>`;
     const secs = u => ((st.data?.n || 1) - 1) * u / (st.data?.fps || 25);
-    const spanRow = (path, e) => { const sp = e?.span?.length === 2 ? e.span : [0, 1], nowU = (player.t || 0) / Math.max(1, (st.data?.n || 1) - 1);
+    const spanRow = (path, e) => { const sp = e?.span?.length === 2 ? e.span.map((x, i) => numOr(x, i)) : [0, 1], nowU = (player.t || 0) / Math.max(1, (st.data?.n || 1) - 1);
       return `<div class="kkt-row"><span class="k">time</span><div class="kkt-span" data-span="${path}"><div class="tr"></div><div class="on" style="left:calc(6px + (100% - 12px) * ${sp[0]});width:calc((100% - 12px) * ${sp[1] - sp[0]})"></div>
         <div class="now" style="left:calc(6px + (100% - 12px) * ${nowU})"></div><div class="dot" data-end="0" style="left:calc(6px + (100% - 12px) * ${sp[0]})"></div><div class="dot" data-end="1" style="left:calc(6px + (100% - 12px) * ${sp[1]})"></div></div>
         <span class="v" style="min-width:76px">${secs(sp[0]).toFixed(1)}–${secs(sp[1]).toFixed(1)} s</span></div>`
-        + `<div class="kkt-row"><span class="k">fade</span><input type="range" data-in="${path.replace(/\.span$/, ".span_fade")}" min="0" max="3" step="0.1" value="${e?.span_fade ?? 0}"><span class="v">${e?.span_fade ?? 0}</span></div>`; };
+        + `<div class="kkt-row"><span class="k">fade</span><input type="range" data-in="${path.replace(/\.span$/, ".span_fade")}" min="0" max="3" step="0.1" value="${esc(e?.span_fade ?? 0)}"><span class="v">${esc(e?.span_fade ?? 0)}</span></div>`; };
     const blendRow = (path, v) => `<div class="kkt-row"><span class="k">blend</span><select data-in="${path}">${Object.keys(OPS).map(m => `<option ${m === (v || "normal") ? "selected" : ""}>${m}</option>`).join("")}</select></div>`;
-    const kinds = (path, v) => { const ks = kindsHere(); if (ks.length < 2) return ""; return `<div class="kkt-row"><span class="k">on</span><button data-kinds="${path}" data-val="" aria-pressed="${!(v || []).length}">all</button>${ks.map(k => `<button data-kinds="${path}" data-val="${k}" aria-pressed="${(v || []).includes(k)}">${KIND_NAMES[k] || k}</button>`).join("")}</div>`; };
+    const kinds = (path, v) => { const ks = kindsHere(); if (ks.length < 2) return ""; return `<div class="kkt-row"><span class="k">on</span><button data-kinds="${path}" data-val="" aria-pressed="${!(v || []).length}">all</button>${ks.map(k => `<button data-kinds="${path}" data-val="${esc(k)}" aria-pressed="${(v || []).includes(k)}">${esc(KIND_NAMES[k] || k)}</button>`).join("")}</div>`; };
     function renderSide() {
       const lk = getLook(), S = SERVER || {};
       let h = `<div class="kkt-row" style="justify-content:space-between"><b style="font-size:13px">the look</b><span><button data-render class="act" title="Render it at full size (and what saves it); nothing else runs">render the look</button> <button data-close class="act">close</button></span></div>`;
