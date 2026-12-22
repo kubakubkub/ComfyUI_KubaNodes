@@ -425,7 +425,7 @@ class MediaCache {
 class Timeline {
   constructor(store, panel) {
     this.store = store; this.panel = panel;
-    this.cv = document.createElement("canvas"); this.cv.className = "kkt-tl"; this.ctx = this.cv.getContext("2d");
+    this.cv = document.createElement("canvas"); this.cv.className = "kktl-tl"; this.ctx = this.cv.getContext("2d");
     this.pps = 60; this.scrollX = -0.2; this.scrollY = 0; this.snap = true; this.drag = null; this.ghost = null; this.snapAt = null; this.hover = null;
     this.w = 0; this.h = 0; this.dirty = true;
     const c = this.cv;
@@ -686,7 +686,7 @@ class Panel {
     injectStyle();
     this.store = new Store(); this.cache = new MediaCache(() => { this.preview.dirty = true; this.tl.dirty = true; });
     this.preview = new Preview(this.store, this.cache); this.tl = new Timeline(this.store, this);
-    this.tab = "directors"; this.outputs = null; this.lastProj = null; this.lastDirs = "";
+    this.tab = "directors"; this.outputs = null; this.outTotal = 0; this.lastProj = null; this.lastDirs = "";
     this.build();
     this.store.on(why => {
       this.tl.dirty = true; this.preview.dirty = true;
@@ -703,16 +703,16 @@ class Panel {
     this.f = { duration: num("duration", "length of the show, in seconds", 0.04), fps: num("fps", "frames per second (whole), the same in every director"),
       width: num("width", "width in pixels", 8), height: num("height", "height in pixels", 8) };
     this.playB = h("button", { class: "kkd-pill accent", title: "play / pause (P or space)", onclick: () => this.preview.toggle() }, "play");
-    this.timeL = h("span", { class: "kkt-time" });
-    this.projL = h("span", { class: "kkt-faint" });
-    this.statusL = h("span", { class: "kkt-status" });
+    this.timeL = h("span", { class: "kktl-time" });
+    this.projL = h("span", { class: "kktl-faint" });
+    this.statusL = h("span", { class: "kktl-status" });
     this.snapB = h("button", { class: "kkd-pill", "aria-pressed": "true", title: "snap to edges and the playhead (hold Ctrl to move freely)", onclick: () => this.toggleSnap() }, "snap");
     this.loopB = h("button", { class: "kkd-pill", "aria-pressed": "true", title: "loop playback", onclick: () => this.toggleLoop() }, "loop");
-    const bar = h("div", { class: "kkt-bar" },
-      h("span", { class: "kkd-logo kkt-logo" }, h("b", {}, "kubakub"), " ", h("span", {}, "timeline"), h("i")),
+    const bar = h("div", { class: "kktl-bar" },
+      h("span", { class: "kkd-logo kktl-logo" }, h("b", {}, "kubakub"), " ", h("span", {}, "timeline"), h("i")),
       this.playB, this.loopB, this.timeL,
-      h("label", { class: "kkt-field" }, "length", this.f.duration), h("label", { class: "kkt-field" }, "fps", this.f.fps),
-      h("label", { class: "kkt-field" }, "size", this.f.width, "×", this.f.height), this.projL,
+      h("label", { class: "kktl-field" }, "length", this.f.duration), h("label", { class: "kktl-field" }, "fps", this.f.fps),
+      h("label", { class: "kktl-field" }, "size", this.f.width, "×", this.f.height), this.projL,
       h("span", { class: "kkd-grow" }), this.statusL,
       h("button", { class: "kkd-pill", title: "cut at the playhead (S or Ctrl K)", onclick: () => this.cut() }, "cut"),
       h("button", { class: "kkd-pill", title: "remove the selected (Del)", onclick: () => this.remove() }, "remove"),
@@ -721,16 +721,16 @@ class Panel {
       this.snapB,
       h("button", { class: "kkd-pill", title: "show everything (F)", onclick: () => this.tl.fit() }, "fit"),
       h("button", { class: "kkd-pill", title: "a new track on top", onclick: () => this.addTrack() }, "+ track"));
-    this.list = h("div", { class: "kkt-list" });
-    this.tabs = h("div", { class: "kkd-pills kkt-tabs" },
+    this.list = h("div", { class: "kktl-list" });
+    this.tabs = h("div", { class: "kkd-pills kktl-tabs" },
       ...[["directors", "directors"], ["renders", "renders"], ["files", "in this show"]].map(([k, l]) => h("button", { class: "kkd-pill", "data-tab": k, onclick: () => this.setTab(k) }, l)),
       h("button", { class: "kkd-pill ico", title: "import videos or pictures", onclick: () => this.file.click() }, "+"));
     this.file = h("input", { type: "file", multiple: true, accept: "video/*,image/*,audio/*", hidden: true, onchange: e => { this.importFiles([...e.target.files]); e.target.value = ""; } });
-    this.insp = h("div", { class: "kkt-insp" });
-    this.previewBox = h("div", { class: "kkt-preview kkt-stage" }, this.preview.cv);
-    this.tlBox = h("div", { class: "kkt-tlbox" }, this.tl.cv);
-    this.root = h("div", { class: "kkt-root" }, bar,
-      this.body = h("div", { class: "kkt-body" }, this.previewBox, this.splitter("preview", 1), h("div", { class: "kkt-bin" }, this.tabs, this.list, this.file),
+    this.insp = h("div", { class: "kktl-insp" });
+    this.previewBox = h("div", { class: "kktl-preview kktl-stage" }, this.preview.cv);
+    this.tlBox = h("div", { class: "kktl-tlbox" }, this.tl.cv);
+    this.root = h("div", { class: "kktl-root" }, bar,
+      this.body = h("div", { class: "kktl-body" }, this.previewBox, this.splitter("preview", 1), h("div", { class: "kktl-bin" }, this.tabs, this.list, this.file),
         this.splitter("list", 1), this.tlBox, this.splitter("insp", -1), this.insp));
     this.cols = { ...COL_DEF };
     try { Object.assign(this.cols, JSON.parse(localStorage.getItem(COLS) || "{}")); } catch { /* private window: the defaults */ }
@@ -738,7 +738,7 @@ class Panel {
     // the graph canvas takes Ctrl Z / Del / Ctrl A on the whole page (document, capture): the window's capture comes first.
     // The keys go to a hidden read-only field: ComfyUI's workflow undo (Ctrl Z / Y, window capture, ahead of us) leaves
     // a focused input alone, else it would undo the workflow right after our own undo.
-    this.sink = h("input", { class: "kkt-sink", readonly: true, "aria-label": "kubakub timeline keys" });
+    this.sink = h("input", { class: "kktl-sink", readonly: true, "aria-label": "kubakub timeline keys" });
     this.root.append(this.sink);
     window.addEventListener("keydown", e => { if (this.root.isConnected && this.root.contains(e.target)) this.key(e); }, true);
     this.root.addEventListener("keydown", e => { if (e.target.closest("input,select,textarea")) e.stopPropagation(); });
@@ -753,7 +753,7 @@ class Panel {
   // column widths: drag a separator, double click = back to the default; remembered in this browser
   splitter(col, sign) {
     const lim = { preview: [120, 1200], list: [140, 520], insp: [160, 560] }[col];
-    const sp = h("div", { class: "kkt-split", title: "drag to resize · double click = default" });
+    const sp = h("div", { class: "kktl-split", title: "drag to resize · double click = default" });
     sp.addEventListener("pointerdown", e => {
       if (e.button !== 0) return; e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add("drag");
       const x0 = e.clientX, w0 = this.cols[col];
@@ -910,12 +910,12 @@ class Panel {
   }
   dropZone(zone, onTimeline) {
     zone.addEventListener("dragover", e => {
-      e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; zone.classList.add("kkt-drop");
+      e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; zone.classList.add("kktl-drop");
       if (onTimeline) { this.tl.ghost = this.tl.locate(e.clientX, e.clientY); this.tl.dirty = true; }
     });
-    zone.addEventListener("dragleave", e => { if (zone.contains(e.relatedTarget)) return; zone.classList.remove("kkt-drop"); this.tl.ghost = null; this.tl.dirty = true; });
+    zone.addEventListener("dragleave", e => { if (zone.contains(e.relatedTarget)) return; zone.classList.remove("kktl-drop"); this.tl.ghost = null; this.tl.dirty = true; });
     zone.addEventListener("drop", async e => {
-      e.preventDefault(); e.stopPropagation(); zone.classList.remove("kkt-drop"); this.tl.ghost = null; this.tl.dirty = true;
+      e.preventDefault(); e.stopPropagation(); zone.classList.remove("kktl-drop"); this.tl.ghost = null; this.tl.dirty = true;
       const at = onTimeline ? this.tl.locate(e.clientX, e.clientY) : null, dt = e.dataTransfer;
       try {
         if (dt.files?.length) { await this.importFiles([...dt.files], at); return; }
@@ -936,7 +936,7 @@ class Panel {
   // ---- side: list (directors / renders / the show's files) and the inspector
   setTab(t) { this.tab = t; if (t === "renders") this.outputs = null; this.side("tab"); }
   async loadOutputs() {
-    try { const r = await api.fetchApi("/kubakub/master/outputs"); this.outputs = (await r.json()).files || []; }
+    try { const r = await api.fetchApi("/kubakub/master/outputs"); const j = await r.json(); this.outputs = j.files || []; this.outTotal = j.total || this.outputs.length; }
     catch (e) { this.outputs = []; this.status(e.message); }
     if (this.tab === "renders") this.side("tab");
   }
@@ -947,15 +947,15 @@ class Panel {
   }
   side(why) { if (why !== "drag") this.listView(); this.inspector(); }
   row(name, sub, payload, thumb, extra) {
-    const r = h("div", { class: "kkt-row", draggable: "true", title: `${name}\ndrag it onto the timeline` },
-      thumb || h("span", { class: "kkt-thumb" }), h("div", { class: "kkt-rowtext" }, h("div", { class: "kkt-name" }, name), h("div", { class: "kkt-faint" }, sub)), extra || null);
+    const r = h("div", { class: "kktl-row", draggable: "true", title: `${name}\ndrag it onto the timeline` },
+      thumb || h("span", { class: "kktl-thumb" }), h("div", { class: "kktl-rowtext" }, h("div", { class: "kktl-name" }, name), h("div", { class: "kktl-faint" }, sub)), extra || null);
     r.addEventListener("dragstart", e => { e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload)); e.dataTransfer.effectAllowed = "copy"; });
     return r;
   }
   listView() {
     for (const b of this.tabs.querySelectorAll("[data-tab]")) b.setAttribute("aria-pressed", String(b.dataset.tab === this.tab));
     const L = this.list, s = this.store, fps = s.doc.fps; L.replaceChildren();
-    const empty = t => L.append(h("div", { class: "kkt-empty" }, t));
+    const empty = t => L.append(h("div", { class: "kktl-empty" }, t));
     if (this.tab === "directors") {
       const dirs = nodesOf("KUBA_Director");
       if (!dirs.length) empty("no kubakub director in this workflow");
@@ -964,16 +964,18 @@ class Panel {
         const extra = h("span", { class: "kkd-pills" },
           off ? h("button", { class: "kkd-pill", title: `this director runs at ${di.fps} fps, the show at ${fps}`, onclick: () => this.pushFps(fps) }, `${di.fps} → ${fps} fps`) : null,
           h("button", { class: "kkd-pill", title: "open the director", onclick: () => this.openDirector(n.id) }, "open"));
-        L.append(this.row(n.title || "kubakub director", `${di.duration.toFixed(2)} s · ${di.fps} fps`, { director: n.id }, still ? h("img", { class: "kkt-thumb", src: still }) : null, extra));
+        L.append(this.row(n.title || "kubakub director", `${di.duration.toFixed(2)} s · ${di.fps} fps`, { director: n.id }, still ? h("img", { class: "kktl-thumb", src: still }) : null, extra));
       }
     } else if (this.tab === "renders") {
       if (this.outputs === null) { empty("…"); this.loadOutputs(); return; }
       if (!this.outputs.length) empty("no videos or pictures in the output folder yet");
-      for (const f of this.outputs.slice(0, 200)) {
+      const shown = this.outputs.slice(0, 200);
+      for (const f of shown) {
         const source = "output:" + f.name, when = new Date(f.mtime * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
         const thumb = this.thumb(f.kind, source);
-        L.append(this.row(f.name.split("/").pop(), `${f.name.includes("/") ? f.name.slice(0, f.name.lastIndexOf("/")) + " · " : ""}${when}`, { source }, thumb));
+        L.append(this.row(f.name.split("/").pop(), `${f.name.includes("/") ? f.name.slice(0, f.name.lastIndexOf("/")) + " · " : ""}${f.frames ? `${f.frames} frames, the first one · ` : ""}${when}`, { source }, thumb));
       }
+      if (this.outTotal > shown.length) empty(`the newest ${shown.length} of ${this.outTotal} · older ones: drag the file in from its folder`);
     } else {
       if (!s.doc.media.length) empty("drop videos or pictures here or onto the timeline");
       const used = new Set([...s.items()].map(x => x.it.media));
@@ -987,13 +989,13 @@ class Panel {
     }
   }
   thumb(kind, source) {
-    if (kind === "video") return h("video", { class: "kkt-thumb", src: sourceURL(source) + "#t=0.1", preload: "metadata", muted: true });
-    if (kind === "audio") return h("span", { class: "kkt-thumb kkt-sound" }, "♪");
-    return h("img", { class: "kkt-thumb", src: sourceURL(source), loading: "lazy" });
+    if (kind === "video") return h("video", { class: "kktl-thumb", src: sourceURL(source) + "#t=0.1", preload: "metadata", muted: true });
+    if (kind === "audio") return h("span", { class: "kktl-thumb kktl-sound" }, "♪");
+    return h("img", { class: "kktl-thumb", src: sourceURL(source), loading: "lazy" });
   }
   inspector() {
     const box = this.insp, s = this.store, sel = s.selected();
-    if (sel.length !== 1) { box.replaceChildren(h("div", { class: "kkt-empty" }, sel.length ? `${sel.length} selected` : "select a piece on the timeline")); delete box.dataset.id; return; }
+    if (sel.length !== 1) { box.replaceChildren(h("div", { class: "kktl-empty" }, sel.length ? `${sel.length} selected` : "select a piece on the timeline")); delete box.dataset.id; return; }
     const { track, it } = sel[0], env = s.env(), [a, b] = spanOf(it, env);
     if (box.dataset.id === it.id && box.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
     box.dataset.id = it.id;
@@ -1001,25 +1003,25 @@ class Panel {
     const num = (label, v, set, o = {}) => {
       const inp = h("input", { type: "number", step: o.step ?? 0.04, min: o.min, max: o.max, value: o.empty && v < 0 ? "" : +(+v).toFixed(4), placeholder: o.empty || null, title: o.tip || null });
       inp.addEventListener("change", () => { const x = inp.value === "" && o.empty ? -1 : Number(inp.value); if (Number.isFinite(x)) s.edit(() => { const c = cur(); if (c) set(c, x); }); });
-      return h("label", { class: "kkt-row2" }, h("span", {}, label), inp);
+      return h("label", { class: "kktl-row2" }, h("span", {}, label), inp);
     };
     const fps = s.doc.fps, now = propsAt(it, s.time);
-    const keyBtn = key => h("button", { class: "kkd-pill ico kkt-key", "aria-pressed": String(!!keyAt(it.anim?.[key], s.time - it.start, fps)),
+    const keyBtn = key => h("button", { class: "kkd-pill ico kktl-key", "aria-pressed": String(!!keyAt(it.anim?.[key], s.time - it.start, fps)),
       title: it.anim?.[key] ? "a key here / remove the key here" : "animate: a key here", onclick: () => s.edit(() => { const c = cur(); if (c) toggleKey(c, key, s.time, fps); }) }, "◆");
     const slider = (label, key, lo, hi, st) => {
-      const show = v => String(+(+v).toFixed(2)), out = h("span", { class: "kkt-faint" }, show(now[key]));
+      const show = v => String(+(+v).toFixed(2)), out = h("span", { class: "kktl-faint" }, show(now[key]));
       const inp = h("input", { type: "range", min: lo, max: hi, step: st, value: now[key] });
       inp.addEventListener("pointerdown", () => s.begin());
       inp.addEventListener("input", () => { const c = cur(); if (!c) return; setProp(c, key, Number(inp.value), s.time, fps); out.textContent = show(inp.value); s.moved(); });
       inp.addEventListener("change", () => s.end());
-      return h("label", { class: "kkt-row2" }, h("span", {}, label), inp, out, keyBtn(key));
+      return h("label", { class: "kktl-row2" }, h("span", {}, label), inp, out, keyBtn(key));
     };
     const keyed = (row, key) => { row.append(keyBtn(key)); return row; };
-    const pills = (label, opts, val, set) => h("div", { class: "kkt-row2" }, h("span", {}, label), h("span", { class: "kkd-pills" },
+    const pills = (label, opts, val, set) => h("div", { class: "kktl-row2" }, h("span", {}, label), h("span", { class: "kkd-pills" },
       ...opts.map(o => h("button", { class: "kkd-pill", "aria-pressed": String(val === o), onclick: () => s.edit(() => { const c = cur(); if (c) set(c, o); }) }, String(o)))));
     const isDir = it.type === "director", n = isDir ? rootGraph()?.getNodeById?.(it.node) : null, m = isDir ? null : s.media(it.media);
-    const rows = [h("h2", { class: "kkt-h2" }, isDir ? (n?.title || "kubakub director") : (m?.name || "missing file")),
-      h("div", { class: "kkt-faint" }, `${track.name} · ${a.toFixed(2)}–${b.toFixed(2)} s`),
+    const rows = [h("h2", { class: "kktl-h2" }, isDir ? (n?.title || "kubakub director") : (m?.name || "missing file")),
+      h("div", { class: "kktl-faint" }, `${track.name} · ${a.toFixed(2)}–${b.toFixed(2)} s`),
       num("at", it.start, (c, x) => (c.start = r4(Math.max(0, s.q(x)))), { tip: "where it starts on the timeline (s)" }),
       num("in", it.in, (c, x) => (c.in = r4(Math.max(0, x))), { tip: isDir ? "seconds into the director's timeline" : "seconds into the file" })];
     if (isDir) {
@@ -1038,12 +1040,12 @@ class Panel {
     const go = t => { s.setTime(t); this.seeked(); };
     const prev = kts.filter(k => k < s.time - 0.5 / fps).pop(), next = kts.find(k => k > s.time + 0.5 / fps);
     const ease = Object.values(it.anim || {}).map(ks => keyAt(ks, s.time - it.start, fps)).find(Boolean)?.e;
-    rows.push(h("h2", { class: "kkt-h2" }, "picture"), slider("opacity", "opacity", 0, 1, 0.01),
+    rows.push(h("h2", { class: "kktl-h2" }, "picture"), slider("opacity", "opacity", 0, 1, 0.01),
       keyed(num("x", now.x, (c, x) => setProp(c, "x", x, s.time, fps), { step: 1, tip: "pixels of the show size" }), "x"),
       keyed(num("y", now.y, (c, x) => setProp(c, "y", x, s.time, fps), { step: 1 }), "y"),
       keyed(num("size", now.scale, (c, x) => setProp(c, "scale", clamp(x, 0.01, 20), s.time, fps), { step: 0.05 }), "scale"),
       pills("fit", ["fit", "fill", "stretch"], it.props.fit, (c, o) => (c.props.fit = o)));
-    if (kts.length) rows.push(h("div", { class: "kkt-row2" }, h("span", {}, "keys"), h("span", { class: "kkd-pills" },
+    if (kts.length) rows.push(h("div", { class: "kktl-row2" }, h("span", {}, "keys"), h("span", { class: "kkd-pills" },
         h("button", { class: "kkd-pill", disabled: prev === undefined, title: "the key before", onclick: () => go(prev) }, "‹"),
         h("button", { class: "kkd-pill", disabled: next === undefined, title: "the key after", onclick: () => go(next) }, "›"))),
       ease ? pills("ease", EASES, ease, (c, o) => easeAt(c, s.time, fps, o)) : null);
@@ -1081,58 +1083,58 @@ function injectStyle() {
   const st = document.createElement("style");
   st.textContent = `
 @font-face{font-family:"Hanken Grotesk KKD";src:url("${HERE}fonts/HankenGrotesk-latin-var.woff2") format("woff2");font-weight:200 800;font-display:swap}
-.kkt-root{--paper:#141414;--paper2:#1c1c1d;--ink:rgba(255,255,255,.88);--muted:rgba(255,255,255,.55);--faint:rgba(255,255,255,.25);--line:rgba(255,255,255,.12);
+.kktl-root{--paper:#141414;--paper2:#1c1c1d;--ink:rgba(255,255,255,.88);--muted:rgba(255,255,255,.55);--faint:rgba(255,255,255,.25);--line:rgba(255,255,255,.12);
   --orange:${ORANGE};--orange-ink:#1d0f07;--lav:${LAV};--lav-soft:rgba(161,135,183,.22);--stage:#2c2c2e;--stage-edge:#222224;color-scheme:dark;
   position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;padding:8px 12px;box-sizing:border-box;background:var(--paper);color:var(--ink);
   font:400 13px/1.35 "Hanken Grotesk KKD","Segoe UI",system-ui,sans-serif;outline:none}
-.kkt-root[data-theme=light]{--paper:#ffffff;--paper2:#f6f4f3;--ink:rgba(0,0,0,.85);--muted:rgba(0,0,0,.55);--faint:rgba(0,0,0,.25);--line:rgba(0,0,0,.12);
+.kktl-root[data-theme=light]{--paper:#ffffff;--paper2:#f6f4f3;--ink:rgba(0,0,0,.85);--muted:rgba(0,0,0,.55);--faint:rgba(0,0,0,.25);--line:rgba(0,0,0,.12);
   --lav-soft:rgba(161,135,183,.18);--stage:#3b3b3e;--stage-edge:#303033;color-scheme:light}
-.kkt-root *{box-sizing:border-box}
-.kkt-root button,.kkt-root input,.kkt-root select{font:inherit;color:inherit}
-.kkt-root [hidden]{display:none!important}
-.kkt-root .kkt-sink{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0}
-.kkt-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;text-transform:lowercase}
-.kkt-root .kkd-logo{font-size:17px;letter-spacing:-.01em;margin-right:6px;white-space:nowrap;text-transform:lowercase}
-.kkt-root .kkd-logo b{font-weight:800}.kkt-root .kkd-logo span{font-weight:200;color:var(--lav)}
-.kkt-root .kkd-logo i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--orange);margin-left:3px;vertical-align:2px}
-.kkt-root .kkd-grow{flex:1}
-.kkt-root .kkd-pill{border:1px solid var(--line);background:transparent;border-radius:10em;padding:3px 11px;cursor:pointer;text-transform:lowercase;white-space:nowrap}
-.kkt-root .kkd-pill:hover{border-color:var(--faint)}
-.kkt-root .kkd-pill[aria-pressed="true"]{background:var(--lav-soft);border-color:var(--lav)}
-.kkt-root .kkd-pill.accent{background:var(--orange);border-color:var(--orange);color:var(--orange-ink);font-weight:600;min-width:62px}
-.kkt-root .kkd-pill.ico{padding:3px 9px}
-.kkt-root .kkd-pills{display:inline-flex;gap:4px;flex-wrap:wrap}
-.kkt-root :focus-visible{outline:2px solid var(--orange);outline-offset:2px}
-.kkt-root input[type=number]{width:64px;background:var(--paper2);border:1px solid var(--line);border-radius:8px;padding:2px 6px}
-.kkt-root input[type=number]:disabled{opacity:.45}
-.kkt-root input[type=range]{accent-color:var(--orange);min-width:0;flex:1}
-.kkt-field{display:inline-flex;gap:5px;align-items:center;color:var(--muted)}
-.kkt-time{font-variant-numeric:tabular-nums;color:var(--ink);min-width:150px;padding:0 4px}
-.kkt-faint{color:var(--faint);font-size:11px}
-.kkt-status{color:var(--lav);font-size:12px;max-width:40ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kkt-body{flex:1;min-height:0;display:grid;grid-template-columns:var(--c-preview,240px) 10px var(--c-list,210px) 10px minmax(120px,1fr) 10px var(--c-insp,220px)}
-.kkt-split{position:relative;cursor:col-resize;touch-action:none}
-.kkt-split::after{content:"";position:absolute;top:0;bottom:0;left:4px;width:2px;border-radius:2px;background:transparent;transition:background .12s}
-.kkt-split:hover::after,.kkt-split.drag::after{background:var(--lav)}
-.kkt-stage{position:relative;overflow:hidden;min-height:0;background:var(--stage);border:1px solid var(--stage-edge);border-radius:6px}
-.kkt-preview{display:grid;place-items:center;overflow:hidden;min-height:0}
-.kkt-root .kkt-preview canvas{width:100%;height:100%;object-fit:contain;display:block}
-.kkt-bin{display:flex;flex-direction:column;gap:6px;min-height:0}
-.kkt-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:2px;border-radius:8px;padding:2px}
-.kkt-list.kkt-drop,.kkt-tlbox.kkt-drop{outline:2px dashed var(--orange);outline-offset:-2px}
-.kkt-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:7px;align-items:center;padding:4px 6px;border-radius:8px;border:1px solid transparent;cursor:grab;user-select:none}
-.kkt-row:hover{border-color:var(--line);background:var(--paper2)}
-.kkt-thumb{width:44px;height:26px;object-fit:cover;border-radius:4px;background:var(--stage);display:block}
-.kkt-sound{display:grid;place-items:center;color:#fff;background:#5f7f9e;font-size:14px}
-.kkt-rowtext{min-width:0}.kkt-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kkt-empty{color:var(--faint);padding:8px 4px;font-size:12px;text-transform:lowercase}
-.kkt-tlbox{min-width:0;min-height:0;position:relative;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.kkt-tl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
-.kkt-insp{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px;text-transform:lowercase}
-.kkt-h2{font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--muted);margin:6px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}
-.kkt-row2{display:flex;gap:6px;align-items:center;min-height:24px}.kkt-row2>span:first-child{width:62px;flex:none;color:var(--muted)}
-.kkt-root .kkt-key{margin-left:auto;flex:none;font-size:10px;padding:2px 6px}.kkt-root .kkt-key[aria-pressed=true]{background:var(--orange);color:var(--orange-ink);border-color:var(--orange)}
-.kkt-root .kkt-tabs .kkd-pill{padding:3px 9px}`;
+.kktl-root *{box-sizing:border-box}
+.kktl-root button,.kktl-root input,.kktl-root select{font:inherit;color:inherit}
+.kktl-root [hidden]{display:none!important}
+.kktl-root .kktl-sink{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0}
+.kktl-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;text-transform:lowercase}
+.kktl-root .kkd-logo{font-size:17px;letter-spacing:-.01em;margin-right:6px;white-space:nowrap;text-transform:lowercase}
+.kktl-root .kkd-logo b{font-weight:800}.kktl-root .kkd-logo span{font-weight:200;color:var(--lav)}
+.kktl-root .kkd-logo i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--orange);margin-left:3px;vertical-align:2px}
+.kktl-root .kkd-grow{flex:1}
+.kktl-root .kkd-pill{border:1px solid var(--line);background:transparent;border-radius:10em;padding:3px 11px;cursor:pointer;text-transform:lowercase;white-space:nowrap}
+.kktl-root .kkd-pill:hover{border-color:var(--faint)}
+.kktl-root .kkd-pill[aria-pressed="true"]{background:var(--lav-soft);border-color:var(--lav)}
+.kktl-root .kkd-pill.accent{background:var(--orange);border-color:var(--orange);color:var(--orange-ink);font-weight:600;min-width:62px}
+.kktl-root .kkd-pill.ico{padding:3px 9px}
+.kktl-root .kkd-pills{display:inline-flex;gap:4px;flex-wrap:wrap}
+.kktl-root :focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+.kktl-root input[type=number]{width:64px;background:var(--paper2);border:1px solid var(--line);border-radius:8px;padding:2px 6px}
+.kktl-root input[type=number]:disabled{opacity:.45}
+.kktl-root input[type=range]{accent-color:var(--orange);min-width:0;flex:1}
+.kktl-field{display:inline-flex;gap:5px;align-items:center;color:var(--muted)}
+.kktl-time{font-variant-numeric:tabular-nums;color:var(--ink);min-width:150px;padding:0 4px}
+.kktl-faint{color:var(--faint);font-size:11px}
+.kktl-status{color:var(--lav);font-size:12px;max-width:40ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kktl-body{flex:1;min-height:0;display:grid;grid-template-columns:var(--c-preview,240px) 10px var(--c-list,210px) 10px minmax(120px,1fr) 10px var(--c-insp,220px)}
+.kktl-split{position:relative;cursor:col-resize;touch-action:none}
+.kktl-split::after{content:"";position:absolute;top:0;bottom:0;left:4px;width:2px;border-radius:2px;background:transparent;transition:background .12s}
+.kktl-split:hover::after,.kktl-split.drag::after{background:var(--lav)}
+.kktl-stage{position:relative;overflow:hidden;min-height:0;background:var(--stage);border:1px solid var(--stage-edge);border-radius:6px}
+.kktl-preview{display:grid;place-items:center;overflow:hidden;min-height:0}
+.kktl-root .kktl-preview canvas{width:100%;height:100%;object-fit:contain;display:block}
+.kktl-bin{display:flex;flex-direction:column;gap:6px;min-height:0}
+.kktl-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:2px;border-radius:8px;padding:2px}
+.kktl-list.kktl-drop,.kktl-tlbox.kktl-drop{outline:2px dashed var(--orange);outline-offset:-2px}
+.kktl-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:7px;align-items:center;padding:4px 6px;border-radius:8px;border:1px solid transparent;cursor:grab;user-select:none}
+.kktl-row:hover{border-color:var(--line);background:var(--paper2)}
+.kktl-thumb{width:44px;height:26px;object-fit:cover;border-radius:4px;background:var(--stage);display:block}
+.kktl-sound{display:grid;place-items:center;color:#fff;background:#5f7f9e;font-size:14px}
+.kktl-rowtext{min-width:0}.kktl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kktl-empty{color:var(--faint);padding:8px 4px;font-size:12px;text-transform:lowercase}
+.kktl-tlbox{min-width:0;min-height:0;position:relative;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.kktl-tl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.kktl-insp{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px;text-transform:lowercase}
+.kktl-h2{font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--muted);margin:6px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}
+.kktl-row2{display:flex;gap:6px;align-items:center;min-height:24px}.kktl-row2>span:first-child{width:62px;flex:none;color:var(--muted)}
+.kktl-root .kktl-key{margin-left:auto;flex:none;font-size:10px;padding:2px 6px}.kktl-root .kktl-key[aria-pressed=true]{background:var(--orange);color:var(--orange-ink);border-color:var(--orange)}
+.kktl-root .kktl-tabs .kkd-pill{padding:3px 9px}`;
   document.head.append(st);
 }
 

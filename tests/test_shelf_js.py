@@ -79,6 +79,28 @@ const dirE = (name, kids) => ({ isFile: false, isDirectory: true, name, createRe
   L = []; addItem(L, set); addItem(L, Object.assign({}, set));
   check("the same folder dropped again stays one card", L.length === 1);
 
+  // the saved list: two tabs, and a file that cannot be read
+  const T = t => ({ kind: "text", text: t, name: t, pinned: false }), names = l => l.map(i => i.text + (i.pinned ? "*" : "")).join();
+  check("merge: both tabs' new cards stay", names(mergeItems([T("a")], [T("mine"), T("a")], [T("theirs"), T("a")])) === "mine,theirs,a");
+  check("merge: removed in either tab = gone", names(mergeItems([T("a"), T("b"), T("c")], [T("a"), T("c")], [T("b"), T("c")])) === "c");
+  check("merge: a pin set in either tab stays, one taken off here goes",
+    names(mergeItems([T("a"), T("b"), { ...T("c"), pinned: true }], [{ ...T("a"), pinned: true }, T("b"), T("c")], [T("a"), { ...T("b"), pinned: true }, { ...T("c"), pinned: true }])) === "a*,b*,c");
+  let disk = JSON.stringify({ version: 1, items: [T("pinned one"), T("old")], follow: false, note: "kept" }), status = 200, writes = 0;
+  const read = async () => ({ ok: status === 200, status, text: async () => disk }), write = async j => { writes++; disk = JSON.stringify(j); return { ok: true }; };
+  const tab = () => ({ items: [], follow: false }), A = tab(), B = tab(), fa = new ShelfFile(read, write), fb = new ShelfFile(read, write);
+  const fails_ = async p => { try { await p; return false; } catch { return true; } };
+  status = 503; const bad503 = await fails_(fa.sync(A, false)); A.items.unshift(T("new")); const bad503b = await fails_(fa.sync(A, true));
+  check("a busy server: said, nothing written over the saved list", bad503 && bad503b && writes === 0 && names(A.items) === "new");
+  status = 200; const keepDisk = disk; disk = "{ broken"; const badJson = await fails_(fa.sync(A, true));
+  check("a damaged file is not overwritten either", badJson && writes === 0 && disk === "{ broken");
+  disk = keepDisk; await fa.sync(A, true);
+  check("readable again: the saved cards and the new one", names(A.items) === "new,pinned one,old" && JSON.parse(disk).items.length === 3 && JSON.parse(disk).note === "kept", disk);
+  await fb.sync(B, false); B.items.unshift(T("from b")); await fb.sync(B, true);
+  A.items = A.items.filter(i => i.text !== "old"); A.items.unshift(T("from a")); await fa.sync(A, true); await fb.sync(B, false);
+  check("two tabs: nothing lost, a removed card stays removed", names(A.items) === names(B.items) && B.items.length === 4 && !names(B.items).includes("old"), [names(A.items), names(B.items)]);
+  status = 404; const C = tab(), fc = new ShelfFile(read, write), w0 = writes; C.items = [T("first")]; await fc.sync(C, true);
+  check("no file yet = an empty shelf, saved", writes === w0 + 1 && JSON.parse(disk).items.length === 1);
+
   // this session's runs (ComfyUI /history)
   const hist = {
     p1: { prompt: [1, "p1"], outputs: { "9": { images: [{ filename: "old.png", subfolder: "", type: "output" }] } } },

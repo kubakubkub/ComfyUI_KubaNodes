@@ -33,6 +33,51 @@ export function addItem(list, it, max = MAX) {
   for (let i = list.length - 1; list.length > max && i >= 0; i--) if (!list[i].pinned) list.splice(i, 1);
   return list;
 }
+const itemKey = i => i.kind + "|" + (i.source || i.text);
+const copyList = list => list.map(i => ({ ...i }));
+// two tabs hold the same list. base: the list as this tab last read it, mine: it now, theirs: the file as it is now.
+// What either side added stays, what either side removed goes, a pin set here counts, else the file's. Pure.
+export function mergeItems(base, mine, theirs, max = MAX) {
+  const B = new Map(base.map(i => [itemKey(i), i])), M = new Map(mine.map(i => [itemKey(i), i])), T = new Map(theirs.map(i => [itemKey(i), i]));
+  const out = mine.filter(i => T.has(itemKey(i)) || !B.has(itemKey(i)));      // removed in the other tab
+  for (const i of out) {
+    const b = B.get(itemKey(i)), t = T.get(itemKey(i)); if (!t) continue;
+    const pinned = b && !!b.pinned === !!i.pinned ? !!t.pinned : !!i.pinned || (!b && !!t.pinned);
+    Object.assign(i, { ...t, pinned });
+  }
+  const fresh = theirs.filter(i => !M.has(itemKey(i)) && !B.has(itemKey(i)));   // added in the other tab
+  const top = out.findIndex(i => B.has(itemKey(i)));                            // under what was just added here
+  out.splice(top < 0 ? out.length : top, 0, ...fresh.map(i => ({ ...i })));
+  for (let i = out.length - 1; out.length > max && i >= 0; i--) if (!out[i].pinned) out.splice(i, 1);
+  return out;
+}
+// The saved list. It is never written without having been read: only "no such file" means an empty shelf, any other
+// failure leaves the file as it is. state: {items, follow}; read() / write(json) -> a fetch Response.
+export class ShelfFile {
+  constructor(read, write) { this.read = read; this.write = write; this.base = { items: [], follow: false }; this.queue = Promise.resolve(); }
+  sync(state, save) { return (this.queue = this.queue.catch(() => {}).then(() => this.run(state, save))); }
+  async run(state, save) {
+    let theirs = null;
+    const r = await this.read();
+    if (r.ok) {
+      let j = null; try { j = JSON.parse(await r.text()); } catch { /* said below */ }
+      if (!Array.isArray(j?.items)) throw new Error(`the file is damaged: repair or remove user/default/${FILE}`);
+      theirs = { ...j, items: j.items.filter(i => i && i.kind), follow: !!j.follow };
+    } else if (r.status !== 404) throw new Error(`the server answered ${r.status}`);
+    if (theirs) {
+      state.items = mergeItems(this.base.items, state.items, theirs.items);
+      if (state.follow === this.base.follow) state.follow = theirs.follow;
+      this.base = { items: copyList(theirs.items), follow: theirs.follow };
+    }
+    if (!save) return state;
+    const now = { ...theirs, version: 1, items: copyList(state.items), follow: state.follow };
+    if (theirs && JSON.stringify(now.items) === JSON.stringify(theirs.items) && now.follow === theirs.follow) return state;
+    const w = await this.write(now);
+    if (w && w.ok === false) throw new Error(`the server answered ${w.status}`);
+    this.base = { items: copyList(now.items), follow: now.follow };
+    return state;
+  }
+}
 export function textItem(text) {
   const t = String(text || "").trim(); if (!t) return null;
   return COLOUR_RE.test(t) ? { kind: "colour", text: t, name: t.toLowerCase() } : { kind: "text", text: t, name: t.split("\n")[0].slice(0, 60) };
@@ -101,8 +146,10 @@ class Shelf {
       e.stopPropagation();
       if (this.libOpen && !this.lib.inspector.hidden) this.lib.close(); else this.show(false);
     });
+    this.file = new ShelfFile(() => api.getUserData(FILE),
+      j => api.storeUserData(FILE, j, { overwrite: true, stringify: true, throwOnError: false }));
     this.edge(app.extensionManager?.setting?.get?.(EDGE_ID) || "right");
-    this.load();
+    this.sync(false);
   }
   edge(side) {
     this.side = side; this.hot.dataset.side = this.root.dataset.side = side;
@@ -113,7 +160,7 @@ class Shelf {
   // of what you are typing in, and closing hands the focus back to the page
   show(on, focus = false) {
     this.open = on; this.root.classList.toggle("kksh-open", on);
-    if (on) { this.render(); if (focus) this.root.focus({ preventScroll: true }); return; }
+    if (on) { this.render(); this.sync(false); if (focus) this.root.focus({ preventScroll: true }); return; }
     if (this.root.contains(document.activeElement)) document.activeElement.blur();
     this.hold = false; this.holdBtn.setAttribute("aria-pressed", "false"); this.status("");
     if (this.libOpen) this.showLibrary(false);
@@ -128,13 +175,24 @@ class Shelf {
   }
   async openSet(tag) { this.show(true); if (!this.libOpen) this.showLibrary(true); await this.lib.showTag(tag); }
   status(t) { this.msg.textContent = t; }
-  async load() {
-    try {
-      const r = await api.getUserData(FILE);
-      if (r.ok) { const j = await r.json(); this.items = Array.isArray(j?.items) ? j.items.filter(i => i && i.kind) : []; if (j?.follow) this.lib.setFollow(true); }
+  // the list and the saved one brought together (another tab may have changed it), then saved when `save`. A failure
+  // says so and saves nothing; what is on the shelf stays and goes in with the next try
+  async sync(save) {
+    const me = this;
+    const state = { get items() { return me.items; }, set items(v) { me.items = v; }, get follow() { return me.lib.follow; },
+      set follow(on) { if (on !== me.lib.follow) { me.syncing = true; try { me.lib.setFollow(on); } finally { me.syncing = false; } } } };
+    const before = JSON.stringify(this.items);
+    try { await this.file.sync(state, save); }
+    catch (e) {
+      this.unsaved = this.unsaved || save;
+      this.msg.replaceChildren(`the saved shelf could not be ${save ? "updated" : "read"} (${e.message}): nothing was overwritten `,
+        h("button", { class: "kksh-pill", title: "try again: what is on the shelf now is kept and added to the saved list", onclick: () => this.sync(true) }, "try again"));
+      this.failed = true; return;
     }
-    catch { /* a first start: no file yet */ }
-    this.commit(false);
+    if (this.failed) { this.failed = false; this.status(""); }
+    if (this.unsaved && !save) { this.unsaved = false; return this.sync(true); }
+    this.unsaved = false;
+    if (JSON.stringify(this.items) !== before) this.commit(false);
   }
   // after every change: the cards are built again (now if open, else on the next show) and the list is saved once
   // per burst of changes
@@ -142,9 +200,9 @@ class Shelf {
     this.stale = true; this.render();
     if (!save) return;
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => api.storeUserData(FILE, { version: 1, items: this.items, follow: this.lib.follow }, { overwrite: true, stringify: true, throwOnError: false }).catch(() => {}), 300);
+    this.saveTimer = setTimeout(() => this.sync(true), 300);
   }
-  saveState() { this.commit(); }
+  saveState() { if (!this.syncing) this.commit(); }
   // every file that reaches the shelf also goes into the library (tags: a dropped folder's name)
   add(...its) {
     its = its.filter(Boolean); if (!its.length) return;
@@ -327,7 +385,7 @@ function injectStyle() {
 .kksh-shelf.kksh-open{transform:none;opacity:1;pointer-events:auto}
 .kksh-shelf.kksh-drop{border-color:#f18a58;box-shadow:0 0 0 2px #f18a58 inset,0 8px 30px rgba(0,0,0,.45)}
 .kksh-head{display:flex;align-items:center;justify-content:space-between;gap:4px}.kksh-headpills{display:flex;gap:4px}
-.kksh-pills[hidden],.kksh-add[hidden],.kksh-list[hidden],.kksh-hint[hidden],.kkl[hidden]{display:none}
+.kksh-pills[hidden],.kksh-add[hidden],.kksh-list[hidden],.kksh-hint[hidden]{display:none}
 .kksh-title{font-size:14px;color:#ddd}.kksh-title b{color:#f18a58;font-weight:600}
 .kksh-pills,.kksh-add{display:flex;flex-wrap:wrap;gap:4px}
 .kksh-pill{background:#2c2c2e;color:#ccc;border:1px solid #444;border-radius:999px;padding:2px 9px;font:inherit;cursor:pointer}
