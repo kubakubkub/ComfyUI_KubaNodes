@@ -31,7 +31,7 @@ export function stateOf(tr, t, st, unit) {
   if (k < 0 || k >= n + lost) return null;
   if (k >= n) return [3, tr.box[n - 1]];
   const b = tr.box[k];
-  if (k < parseInt(st.new ?? 8)) return [0, b];
+  if (k < Math.max(1, parseInt(st.new ?? 8))) return [0, b];   // the first frame has none before it
   const c = centre(b), q = centre(tr.box[k - 1]), speed = Math.hypot(c[0] - q[0], c[1] - q[1]) / unit;
   return [speed > parseFloat(st.moving ?? 1.2) ? 1 : 2, b];
 }

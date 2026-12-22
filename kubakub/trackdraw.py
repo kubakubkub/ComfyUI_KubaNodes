@@ -131,7 +131,7 @@ def state_of(tr, t, st, unit):
     if k >= n:
         return 3, tr["box"][n - 1]
     b = tr["box"][k]
-    if k < int(st.get("new", 8)):
+    if k < max(1, int(st.get("new", 8))):            # the first frame has none before it to measure a speed from
         return 0, b
     p = tr["box"][k - 1]
     c, q = centre(b), centre(p)
@@ -481,15 +481,19 @@ class Canvas:
 
 
 def _region_mask(tr, b, t, shape, H, W):
-    m = np.zeros((H, W), np.uint8)
+    """(x0, y0, coverage 0-1): the blob's box or outline as a small mask that belongs at x0, y0; None = off the picture."""
     o = (tr.get("outline") or {}).get(str(t)) if shape == "outline" else None
-    if o and len(o) >= 3:
-        cv2.fillPoly(m, [np.round(np.asarray(o) * 4).astype(np.int32)], 255, cv2.LINE_AA, shift=2)
-    else:
-        x0, y0 = int(max(0, math.floor(b[0]))), int(max(0, math.floor(b[1])))
-        x1, y1 = int(min(W, math.ceil(b[0] + b[2]))), int(min(H, math.ceil(b[1] + b[3])))
-        m[y0:y1, x0:x1] = 255
-    return m.astype(np.float32) / 255.0
+    o = np.asarray(o) if o and len(o) >= 3 else None
+    lo, hi = (o.min(0) - 2, o.max(0) + 3) if o is not None else (b[:2], (b[0] + b[2], b[1] + b[3]))   # + the soft edge
+    x0, y0 = int(max(0, math.floor(lo[0]))), int(max(0, math.floor(lo[1])))
+    x1, y1 = int(min(W, math.ceil(hi[0]))), int(min(H, math.ceil(hi[1])))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    if o is None:
+        return x0, y0, np.ones((y1 - y0, x1 - x0), np.float32)
+    m = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillPoly(m, [np.round(o * 4).astype(np.int32) - [x0 * 4, y0 * 4]], 255, cv2.LINE_AA, shift=2)
+    return x0, y0, m.astype(np.float32) / 255.0
 
 
 DEPTH_GRID = 480                                     # the depth work happens on a grid this wide (= web file)
@@ -622,26 +626,35 @@ def render_frame(data, lk, t, frame=None, frame_at=None, depth_at=None):
                     cv.lines([[(px0, py0), (px1, py0), (px1, py1), (px0, py1)]], (1, 1, 1), 0.7 * unit, 0.6 * fade, closed=True)
         cv.flush()
 
-    # inside the blobs: reveal, pixels, freeze, invert
+    # inside the blobs: reveal, pixels, freeze, invert (each worked on in its own box only)
     for e in lk.get("inside") or []:
         kinds = e.get("kinds") or []
         sw = span_weight(e, t, data)
         if sw <= 0:
             continue
+        mosaic = None                                # the whole frame in blocks, made once for all blobs
         for tr, s, b in items:
             if (kinds and tr["kind"] not in kinds) or s == 3:
                 continue
-            m = _region_mask(tr, b, t, e.get("shape", "box"), H, W) * sw
+            got = _region_mask(tr, b, t, e.get("shape", "box"), H, W)
+            if got is None:
+                continue
+            x_, y_, m = got
+            m *= sw
+            box = np.s_[y_:y_ + m.shape[0], x_:x_ + m.shape[1]]
+            rgb_ = cv.rgb[box]
             typ = e.get("type")
             if typ == "reveal" and frame is not None:
-                src = frame[..., :3]
+                src = frame[box][..., :3]
             elif typ == "pixels" and frame is not None:
-                blk = max(2, int(float(e.get("block", 12)) * unit))
-                small = cv2.resize(np.ascontiguousarray(frame[..., :3]), (max(1, W // blk), max(1, H // blk)), interpolation=cv2.INTER_AREA)
-                src = cv2.resize(small, (W, H), interpolation=cv2.INTER_NEAREST)
+                if mosaic is None:
+                    blk = max(2, int(float(e.get("block", 12)) * unit))
+                    small = cv2.resize(np.ascontiguousarray(frame[..., :3]), (max(1, W // blk), max(1, H // blk)), interpolation=cv2.INTER_AREA)
+                    mosaic = cv2.resize(small, (W, H), interpolation=cv2.INTER_NEAREST)
+                src = mosaic[box]
             elif typ == "freeze" and frame_at is not None:
                 f0, b0 = frame_at(tr["t0"]), tr["box"][0]
-                src = cv.rgb.copy()
+                src = rgb_.copy()
                 x0, y0 = int(b0[0]), int(b0[1])
                 x1, y1 = int(b0[0] + b0[2]), int(b0[1] + b0[3])
                 dx, dy = int(b[0]), int(b[1])
@@ -649,13 +662,16 @@ def render_frame(data, lk, t, frame=None, frame_at=None, depth_at=None):
                 ph, pw = piece.shape[:2]
                 ph, pw = min(ph, H - max(0, dy)), min(pw, W - max(0, dx))
                 if ph > 0 and pw > 0 and dx >= 0 and dy >= 0:
-                    src[dy:dy + ph, dx:dx + pw] = piece[:ph, :pw]
+                    u0, v0 = max(dx, x_), max(dy, y_)
+                    u1, v1 = min(dx + pw, x_ + m.shape[1]), min(dy + ph, y_ + m.shape[0])
+                    if u1 > u0 and v1 > v0:
+                        src[v0 - y_:v1 - y_, u0 - x_:u1 - x_] = piece[v0 - dy:v1 - dy, u0 - dx:u1 - dx]
             elif typ == "invert":
-                src = 1.0 - cv.rgb
+                src = 1.0 - rgb_
             else:
                 continue
-            put(cv.rgb, np.asarray(src, np.float32), m, e.get("blend", "normal"))
-            cv.a = np.maximum(cv.a, m)
+            put(rgb_, np.asarray(src, np.float32), m, e.get("blend", "normal"))
+            cv.a[box] = np.maximum(cv.a[box], m)
 
     # depth contour lines
     for e, polys in depth_lines(lk, t, depth_at, W, H):

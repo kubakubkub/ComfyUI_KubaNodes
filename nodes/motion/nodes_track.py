@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -35,8 +36,9 @@ log = logging.getLogger("KUBA.regions")
 
 CATEGORY = "kubakub/2d/motion"
 PREVIEW_SIDE = 960
-_LAST: dict[str, tuple] = {}                       # node id -> (frames, fps): the frames 'try this frame' looks at
+_LAST: dict[str, tuple] = {}                       # node id -> (-> frames, fps): the frames 'try this frame' looks at
 LAST_MAX = 2                                       # clips kept for it, the newest
+LAST_BYTES = 2 * 2 ** 30                           # a longer clip is only looked at while ComfyUI itself keeps it
 CACHE_VERSION = 2                                  # raise when the analysis itself changes (old cached tracks are then not used)
 
 
@@ -159,6 +161,16 @@ def _union_masks(data, n, H, W):
     return out
 
 
+def _keep_last(uid, frames, fps):
+    """The clip for 'try this frame'. A big one is not held here: it is there as long as ComfyUI keeps this node's
+    result, and its RAM is free again when the workflow is closed or the node runs on something else."""
+    small = frames.nelement() * frames.element_size() <= LAST_BYTES
+    _LAST.pop(uid, None)
+    _LAST[uid] = ((lambda: frames) if small else weakref.ref(frames), fps)
+    while len(_LAST) > LAST_MAX:
+        _LAST.pop(next(iter(_LAST)))
+
+
 class KUBA_Tracker(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -230,6 +242,7 @@ class KUBA_Tracker(io.ComfyNode):
             frames, rate, _ = frames_of(video)
         fps = float(rate or fps)
         n, H, W = int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])
+        _ram_check("kubakub tracker", n, W, H, 8 + (4 if depth is not None else 0))   # found, near, depth: float32 masks
         pbar = comfy.utils.ProgressBar(n)
         work = os.path.join(folder_paths.get_temp_directory(), "kubakub_track", "motif_" + hashlib.sha1(
             f"{n}|{W}|{H}|{float(frames[0].float().mean())}".encode()).hexdigest()[:12])
@@ -266,10 +279,7 @@ class KUBA_Tracker(io.ComfyNode):
             notes.append("sound: " + "; ".join(lines))
         uid = str(getattr(cls.hidden, "unique_id", "") or "")
         if uid:
-            _LAST.pop(uid, None)
-            _LAST[uid] = (frames, fps)
-            while len(_LAST) > LAST_MAX:
-                _LAST.pop(next(iter(_LAST)))
+            _keep_last(uid, frames, fps)
         side = write_side(frames, "v", PREVIEW_SIDE)
         meta = {"frames": side, "tracks": save_json(data, "kubakub_track"), "W": W, "H": H, "n": n, "fps": fps}
         if mono is not None:
@@ -285,9 +295,10 @@ class KUBA_Tracker(io.ComfyNode):
                             f"{len(data['tracks'])} tracks: " + (", ".join(f"{v} {k}" for k, v in sorted(kinds.items())) or "nothing found"),
                             *notes])
         log.info("[KUBA tracker] %s", report.replace("\n", " | "))
-        _ram_check("kubakub tracker", n, W, H, 8)    # the found and near masks, float32
         found = torch.from_numpy(_union_masks(data, n, H, W))
-        near = torch.from_numpy(np.stack([tk.near_field(data, t, W, H) for t in range(n)]))
+        near = torch.empty((n, H, W), dtype=torch.float32)
+        for t in range(n):
+            near[t] = torch.from_numpy(tk.near_field(data, t, W, H))
         if dz is None:
             depth_out = torch.zeros((1, H, W, 3))
         return io.NodeOutput(data, found, near, frames, fps, report, depth_out, audio_out, ui={"kubakub_track": [meta]})
@@ -368,10 +379,10 @@ def _register_routes():
         import asyncio
         try:
             j = await request.json()
-            got = _LAST.get(str(j.get("node", "")))
-            if got is None:
+            get, fps = _LAST.get(str(j.get("node", ""))) or (lambda: None, 0)
+            frames = get()
+            if frames is None:
                 return web.json_response({"error": "run the tracker once, then try a frame"}, status=404)
-            frames, fps = got
             t = int(j.get("frame", 0))
 
             def work():
