@@ -24,6 +24,7 @@ from comfy_api.latest import io, ui
 from ...kubakub import facade_core as fc
 from ...kubakub.io_types import RegionsType
 from ...kubakub.types import Regions
+from .._shared import region_masks
 
 log = logging.getLogger("KUBA.facade")
 
@@ -182,12 +183,8 @@ class KUBA_FacadeMaskAtlas(io.ComfyNode):
             raise ValueError("kubakub regions from matrix / masks found no regions. Check the mode and "
                              "min_region_area. Notes: " + "; ".join(atlas["notes"]))
 
-        gb = n * h * w * 4 / 1024 ** 3
-        if output_masks and gb > 2.0:
-            log.warning("[KUBA facade] %d masks at %dx%d take %.1f GB of RAM. Raise "
-                        "min_region_area or turn split_disconnected off to reduce.", n, w, h, gb)
         regions = Regions.from_numpy(labels, atlas, scope_used)
-        masks = regions.masks() if output_masks else torch.zeros((1, h, w), dtype=torch.float32)
+        masks, masks_note = region_masks(regions, output_masks)
         scope_out = regions.scope if regions.scope is not None else torch.ones((1, h, w))
 
         preview = torch.from_numpy(fc.render_preview(image, labels, atlas))[None]
@@ -198,7 +195,7 @@ class KUBA_FacadeMaskAtlas(io.ComfyNode):
             log.info("[KUBA facade]   %s", note)
 
         report = "\n".join([f"{mode}: {n} regions in {len(atlas['groups'])} groups, {w}x{h}, "
-                            f"{atlas['unassigned_px']} px without a region", *atlas["notes"]])
+                            f"{atlas['unassigned_px']} px without a region", *atlas["notes"], *([masks_note] if masks_note else [])])
 
         return io.NodeOutput(masks, json.dumps(atlas, indent=1), preview, scope_out, regions, report,
                              ui=ui.PreviewImage(preview, cls=cls))

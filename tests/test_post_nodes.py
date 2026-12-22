@@ -105,6 +105,9 @@ try:
     os.utime(cube, (os.path.getmtime(cube) + 5, os.path.getmtime(cube) + 5))
     check("colour match: a .cube saved again is read again", npo.KUBA_ColourMatch.fingerprint_inputs(lut_path=cube) != stamp
           and npo.KUBA_ColourMatch.fingerprint_inputs() == "")
+    old = npo.KUBA_ApplyLUT.fingerprint_inputs(lut="", lut_path=cube)
+    os.utime(cube, (os.path.getmtime(cube) + 5, os.path.getmtime(cube) + 5))
+    check("apply lut: the same", old and npo.KUBA_ApplyLUT.fingerprint_inputs(lut="", lut_path=cube) != old and npo.KUBA_ApplyLUT.fingerprint_inputs() == "")
     saved = npo.KUBA_ColourMatch.execute(frames, None, "mkl", 1.0, "kk_test_invert", lut_path=cube).result[1]
     back = npo.KUBA_ColourMatch.execute(frames, lut_path=saved).result[0]
     os.remove(saved)

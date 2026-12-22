@@ -72,6 +72,15 @@ def lut_file(lut, lut_path=""):
     return next((os.path.join(d, lut) for d in lut_dirs() if os.path.isfile(os.path.join(d, lut))), lut)
 
 
+def _lut_stamp(lut, lut_path=""):
+    """Path and time of the .cube a node means: one that was saved again under the same name is read again."""
+    path = lut_file(lut, lut_path)
+    try:
+        return f"{path}|{os.path.getmtime(path)}" if path else ""
+    except OSError:
+        return path
+
+
 def read_lut(path, node):
     if not os.path.isfile(path):
         raise ValueError(f"{node}: no .cube file '{path}'")
@@ -118,11 +127,7 @@ class KUBA_ColourMatch(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, lut=NO_LUT, lut_path="", **kw):
-        path = lut_file(lut, lut_path)                    # a .cube saved again under the same name is read again
-        try:
-            return f"{path}|{os.path.getmtime(path)}" if path else ""
-        except OSError:
-            return path
+        return _lut_stamp(lut, lut_path)
 
     @classmethod
     def execute(cls, images, reference=None, method="mkl", strength=1.0, save_lut="", mask=None, lut=NO_LUT,
@@ -178,6 +183,10 @@ class KUBA_ApplyLUT(io.ComfyNode):
             ],
             outputs=[io.Image.Output("images")],
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, lut="", lut_path="", **kw):
+        return _lut_stamp(lut, lut_path)
 
     @classmethod
     def execute(cls, images, lut, strength, lut_path="", mask=None) -> io.NodeOutput:

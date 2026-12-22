@@ -27,7 +27,9 @@ from ...kubakub import shadermix as mx
 from ...kubakub import shadertoy as st
 from ...kubakub import sound as so
 from ...kubakub.io_types import SoundType
-from .nodes_shader import _built_in_beat, _controls_text, _fit, _luma_masks, _preview, _ram_check
+from .._shared import built_in_beat as _built_in_beat, controls_text as _controls_text, fit as _fit
+from .._shared import luma_masks as _luma_masks, preview as _preview, ram_check as _ram_check
+from .nodes_shader import KUBA_Shader
 
 log = logging.getLogger("KUBA.shader")
 NAME = "kubakub shader mix"
@@ -135,6 +137,11 @@ class KUBA_ShaderMix(io.ComfyNode):
                 io.String.Output("report", tooltip="Size, length, the two shaders and their controls, how the mix runs."),
             ],
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, shader_a="", shader_b="", code_a="", code_b="", **kwargs):
+        # as in kubakub shader: a preset is a file, one that was saved again under its name runs again
+        return "|".join(KUBA_Shader.fingerprint_inputs(p or "", c or "") for p, c in ((shader_a, code_a), (shader_b, code_b)))
 
     @classmethod
     def execute(cls, shader_a, shader_b, how=mx.HOW[0], mix=0.5, curve="constant", cycle=2.0, image=None, audio=None,

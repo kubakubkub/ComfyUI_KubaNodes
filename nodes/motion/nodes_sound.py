@@ -20,7 +20,7 @@ from comfy_api.latest import io
 from ...kubakub import maskfields as mf
 from ...kubakub import sound as so
 from ...kubakub.io_types import SoundType
-from ..shader.nodes_shader import _preview
+from .._shared import preview as _preview
 
 log = logging.getLogger("KUBA.sound")
 NAME = "kubakub sound"

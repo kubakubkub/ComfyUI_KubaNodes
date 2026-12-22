@@ -66,6 +66,17 @@ _MODULES = [                        # nodes/<menu group>/<module>
 
 _loaded, _failed = [], []
 
+
+def _failed_before(error):
+    """The module that failed earlier and is why this one fails too (it is on the way to the error), or None."""
+    tb = error.__traceback__
+    while tb is not None:
+        name = tb.tb_frame.f_globals.get("__name__", "").removeprefix(__name__ + ".")
+        if name in _failed:
+            return name
+        tb = tb.tb_next
+    return None
+
 for _name in _MODULES:
     try:
         _mod = importlib.import_module(f".{_name}", __name__)
@@ -75,13 +86,19 @@ for _name in _MODULES:
         for _key in _classes:
             if _key in NODE_CLASS_MAPPINGS:
                 print(f"[Kub] duplicate node id '{_key}' from {_name}, keeping the first")
-        NODE_CLASS_MAPPINGS.update(_classes)
-        NODE_DISPLAY_NAME_MAPPINGS.update(_names)
+                continue
+            NODE_CLASS_MAPPINGS[_key] = _classes[_key]
+            if _key in _names:
+                NODE_DISPLAY_NAME_MAPPINGS[_key] = _names[_key]
         _loaded.append(_name)
-    except Exception:
+    except Exception as _e:
+        _short, _why = _name.split("nodes.", 1)[-1], _failed_before(_e)
         _failed.append(_name)
-        print(f"[Kub] failed to load {_name.split('nodes.', 1)[-1]}:")
-        traceback.print_exc()
+        if _why:
+            print(f"[Kub] failed to load {_short}: it needs {_why.split('nodes.', 1)[-1]}, which failed above")
+        else:
+            print(f"[Kub] failed to load {_short}:")
+            traceback.print_exc()
 
 try:                              # kubakub.ini: switch whole menu groups off (e.g. "3d = off")
     from .menu_switches import apply as _apply_switches

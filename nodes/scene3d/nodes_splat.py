@@ -24,8 +24,7 @@ from ...kubakub import splat_sound as ss
 from ...kubakub import sound as so
 from ...kubakub.io_types import RegionsType, SoundType, SplatType
 from ...kubakub.sketch import hex_rgb
-from ..shader.nodes_shader import _ram_check
-from ..utils.nodes_compare import free_vram, temp_file
+from .._shared import free_vram, ram_check as _ram_check, temp_file
 
 log = logging.getLogger("KUBA.regions")
 

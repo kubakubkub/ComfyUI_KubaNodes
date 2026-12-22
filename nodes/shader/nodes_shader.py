@@ -7,7 +7,6 @@ import functools
 import hashlib
 import logging
 import os
-import random
 import re
 import time
 
@@ -27,11 +26,12 @@ from ...kubakub import shadertoy as st
 from ...kubakub import sound as so
 from ...kubakub import tracking as tk
 from ...kubakub.io_types import RegionsType, SoundType, TracksType
+from .._shared import built_in_beat as _built_in_beat, controls_text as _controls_text, fit as _fit
+from .._shared import luma_masks as _luma_masks, preview as _preview, ram_check as _ram_check
 
 log = logging.getLogger("KUBA.shader")
 st.USER_DIR = os.path.join(folder_paths.get_user_directory(), "kubakub", "shaders")      # presets saved from the node
 NAME = "kubakub shader"
-PREVIEW_PX, PREVIEW_FRAMES = 384, 240
 SLOW = 0.25                                          # seconds a frame may take before the report says how to make it faster
 MASK_FROM = ("auto", "alpha", "brightness")
 UNCONNECTED = ("auto", "noise", "sample facade", "black")
@@ -39,50 +39,7 @@ LUMA = ma.LUMA
 ON_PICTURE = ("screen", "add", "multiply", "overlay", "difference", "displace", "off")
 
 
-def _fit(a, w, h):
-    """[h0, w0] or [h0, w0, c] float32 at w x h."""
-    if a.shape[1] == w and a.shape[0] == h:
-        return a
-    import cv2
-    return cv2.resize(a, (w, h), interpolation=cv2.INTER_LINEAR)
-
-
-def _built_in_beat(secs, hz=44100):
-    """The beat a shader hears when it listens and no sound is connected: (waveform, sample rate, mono)."""
-    wave = torch.from_numpy(so.sample_sound(secs, mf.SAMPLE_BPM, hz))[None, None]
-    return wave, hz, so.to_mono(wave)
-
-
-
-
-def _ram_check(name, frames, w, h, per_pixel):
-    """Says so before a clip that does not fit into the free RAM is started (per_pixel = bytes it needs per pixel)."""
-    need = frames * w * h * per_pixel
-    try:
-        import psutil
-        free = int(psutil.virtual_memory().available)
-    except Exception:  # noqa: BLE001
-        return
-    if need > 0.7 * free:
-        raise ValueError(f"{name}: {frames} frames at {w}x{h} need about {need / 2 ** 30:.0f} GB of RAM, "
-                         f"{free / 2 ** 30:.0f} GB are free. Lower 'seconds' or the size.")
-
-
 lay_over = ma.blend                                  # a shader that does not read the picture, laid over it
-
-
-def _luma_masks(images):
-    """How bright each frame is, as masks [frames, h, w]; in blocks, so there is no second copy of the whole clip."""
-    masks = torch.empty(images.shape[:3], dtype=torch.float32)
-    lum = torch.tensor(LUMA)
-    for a in range(0, len(images), 16):
-        masks[a:a + 16] = (images[a:a + 16] * lum).sum(-1).clamp_(0.0, 1.0)
-    return masks
-
-
-def _controls_text(t, values):
-    return ", ".join(f"{c.colour} = {st.colour_hex(values, c.colour)}" if c.colour else f"{c.name.rstrip('_')} = {values[c.name]:g} ({c.lo:g} to {c.hi:g})"
-                     for c in t.controls if not c.colour or c.name.endswith("_r"))
 
 
 class KUBA_Shader(io.ComfyNode):
@@ -522,27 +479,6 @@ class KUBA_Shader(io.ComfyNode):
         if depth is None:
             depth = torch.zeros((1, h, w, 3), dtype=torch.float32)
         return io.NodeOutput(images, masks, fps, sound, frames, report, depth, ui=_preview(img, fps))
-
-
-def _preview(out, fps):
-    """The frames as a small animated WebP in ComfyUI's temp folder, shown on the node."""
-    try:
-        import cv2
-        from PIL import Image
-        step = max(1, int(np.ceil(len(out) / PREVIEW_FRAMES)))
-        k = min(1.0, PREVIEW_PX / float(out.shape[2]))
-        size = (max(8, int(out.shape[2] * k)), max(8, int(out.shape[1] * k)))
-        imgs = [Image.fromarray((np.clip(cv2.resize(m, size, interpolation=cv2.INTER_AREA), 0, 1) * 255).astype(np.uint8))
-                for m in out[::step]]
-        fn = "kubakub_shader_" + "".join(random.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(6)) + ".webp"
-        folder = folder_paths.get_temp_directory()
-        os.makedirs(folder, exist_ok=True)
-        imgs[0].save(os.path.join(folder, fn), save_all=True, append_images=imgs[1:], duration=int(round(1000.0 * step / fps)),
-                     loop=0, quality=80, method=2)
-        return {"images": [{"filename": fn, "subfolder": "", "type": "temp"}], "animated": (True,)}
-    except Exception as e:  # noqa: BLE001      the preview must never cost the frames
-        log.warning("[KUBA shader] no preview: %s", e)
-        return None
 
 
 def shader_info(preset="", code="", controls="") -> dict:

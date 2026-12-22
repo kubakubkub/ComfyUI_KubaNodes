@@ -253,6 +253,24 @@ check("sam3 detail: a 'not this' point in the crop is asked with the clicked poi
 check("sam3 detail: without one the box is asked as before", list(asked[1])[2:] == ["bboxes"]
       and asked[1]["bboxes"] == [{"x": 20, "y": 10, "width": 40, "height": 50}], str(asked[1]))
 
+# ---- one mask per region: not made when it would eat the RAM
+from kubapack.nodes import _shared as shared  # noqa: E402
+from comfy_execution.graph_utils import ExecutionBlocker  # noqa: E402
+import psutil  # noqa: E402
+two = Regions(torch.zeros((1, 120, 160), dtype=torch.int32), {"regions": [{"region_id": 0}, {"region_id": 1}]})
+m_all, note = shared.region_masks(two)
+check("region masks: as before while they are small", torch.equal(m_all, two.masks()) and note == "")
+m_off, note = shared.region_masks(two, False)
+check("region masks off: one empty mask, said in the report", m_off.shape == (1, 120, 160) and "output_masks is off" in note)
+keep_gb, free = shared.REGION_MASKS_GB, psutil.virtual_memory
+shared.REGION_MASKS_GB, psutil.virtual_memory = 1e-9, lambda: __import__("types").SimpleNamespace(available=0)
+try:
+    res = na.KUBA_FacadeMaskAtlas.execute(img, "color_regions", 100, True, 24, True, 0.08).result
+finally:
+    shared.REGION_MASKS_GB, psutil.virtual_memory = keep_gb, free
+check("region masks too big: the regions are there, a node on 'masks' stops with the reason, the report says it",
+      isinstance(res[0], ExecutionBlocker) and "GB of RAM" in res[0].message and res[0].message in res[5] and res[4].count == 2, res[5])
+
 # ---- canvas plan: k and the target size
 res = nc.KUBA_CanvasPlan.execute(3840, 2160, "flux2", "2", 0.0, False, 0).result
 check("canvas plan: k, target size", res[7:] == (2.0, 3840, 2160) or list(res[7:]) == [2.0, 3840, 2160], str(res[7:]))

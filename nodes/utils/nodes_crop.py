@@ -19,7 +19,7 @@ from comfy_api.latest import io
 
 from ...kubakub import crop as cr
 from ...kubakub import imio
-from .nodes_compare import temp_file
+from .._shared import temp_file
 
 log = logging.getLogger("KUBA.regions")
 

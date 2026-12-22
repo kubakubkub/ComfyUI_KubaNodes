@@ -35,6 +35,7 @@ from ...kubakub import save_paths
 from ...kubakub import sam_prompts as sp
 from ...kubakub.io_types import RegionsType
 from ...kubakub.types import Regions
+from .._shared import region_masks
 
 log = logging.getLogger("KUBA.regions")
 
@@ -90,6 +91,9 @@ class KUBA_RegionsFromMasks(io.ComfyNode):
                 io.String.Input("tag_only_masks", default="", optional=True, advanced=True,
                                 placeholder="M_FLOOR_*",
                                 tooltip="Names of masks that only tag the regions they cover."),
+                io.Boolean.Input("output_masks", default=True, optional=True, advanced=True,
+                                 tooltip="Off: 'region_masks' is a single empty mask, which saves RAM when only "
+                                         "the regions output is used."),
             ],
             outputs=[
                 RegionsType.Output("regions", tooltip="Label map + region table for the kubakub region nodes."),
@@ -108,7 +112,8 @@ class KUBA_RegionsFromMasks(io.ComfyNode):
 
     @classmethod
     def execute(cls, masks, names, patch, min_region_area, merge_small_regions, base_regions=None,
-                matrix=None, scope=None, scope_masks="", split_masks="", tag_only_masks="") -> io.NodeOutput:
+                matrix=None, scope=None, scope_masks="", split_masks="", tag_only_masks="",
+                output_masks=True) -> io.NodeOutput:
         t0 = time.perf_counter()
         if masks.ndim == 2:
             masks = masks[None]
@@ -160,12 +165,14 @@ class KUBA_RegionsFromMasks(io.ComfyNode):
                  atlas["mode"], atlas["unassigned_px"], time.perf_counter() - t0)
         for note in atlas["notes"]:
             log.info("[KUBA regions]   %s", note)
+        each, masks_note = region_masks(regions, output_masks)
         report = "\n".join([
             f"{int(masks.shape[0])} masks -> {len(atlas['regions'])} regions in {len(atlas['groups'])} groups, "
-            f"{width}x{height}, {atlas['unassigned_px']} px without a region", *atlas["notes"]])
+            f"{width}x{height}, {atlas['unassigned_px']} px without a region", *atlas["notes"],
+            *([masks_note] if masks_note else [])])
         scope_out = regions.scope if regions.scope is not None else torch.ones((1, height, width))
 
-        return io.NodeOutput(regions, regions.masks(), json.dumps(atlas, indent=1), preview, report, scope_out,
+        return io.NodeOutput(regions, each, json.dumps(atlas, indent=1), preview, report, scope_out,
                              ui=ui.PreviewImage(preview, cls=cls))
 
 

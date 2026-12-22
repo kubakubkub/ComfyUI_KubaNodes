@@ -28,8 +28,7 @@ from ...kubakub import shader_render as sr
 from ...kubakub import sound as so
 from ...kubakub import tracking as tk
 from ...kubakub.io_types import RegionsType, SoundType, TracksType
-from ..shader.nodes_shader import _ram_check
-from ..utils.nodes_compare import frames_of, free_vram, save_json, save_wav, temp_file, write_side
+from .._shared import frames_of, free_vram, ram_check as _ram_check, save_json, save_wav, temp_file, write_side
 
 log = logging.getLogger("KUBA.regions")
 
