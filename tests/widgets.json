@@ -25,7 +25,7 @@
 "KUBA_LineOverlay": ["amount", "mode", "colour", "grow_px", "soften_px"],
 "KUBA_MaskAnimate": ["effect", "curve", "cycle", "value_from", "value_to", "easing", "soft", "width", "rings", "trail", "fps", "seconds", "scale", "phase", "duty", "seed", "listen", "gain", "release", "nth", "steps", "threshold", "gap", "bpm", "start", "pivot", "wrap"],
 "KUBA_MaskField": ["select", "field", "per", "angle", "order", "centre_x", "centre_y", "noise_px", "seed", "invert", "split_shapes", "vector"],
-"KUBA_MasterRender": ["scale", "timeline", "directors", "clips"],
+"KUBA_MasterRender": ["scale", "timeline", "directors", "clips", "export", "export_name"],
 "KUBA_MotionGuide": ["prompt", "repaint", "seed", "seed (after generate)", "fps", "megapixels", "max_frames", "stage2_max_mp", "guide_size", "negative", "curve", "cycle", "curve_from", "curve_to", "easing", "keep_exact", "mask_does", "schedule", "steps"],
 "KUBA_PiecesBeatFalloff": ["trigger", "every_nth", "attack", "decay", "spread", "order", "seed", "seed (after generate)", "amount"],
 "KUBA_PiecesFalloff": ["type", "direction", "start", "speed", "width", "spread", "duration", "hold", "loop", "frequency", "seed", "seed (after generate)", "amount", "invert", "trigger", "every_nth", "attack", "decay", "ripple"],
