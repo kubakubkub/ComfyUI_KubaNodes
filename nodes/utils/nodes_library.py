@@ -36,6 +36,7 @@ import folder_paths
 
 from ...kubakub import library as lib
 from ...kubakub import master as ms
+from ...kubakub import save_paths
 
 log = logging.getLogger("KUBA.library")
 
@@ -188,8 +189,8 @@ def _register_routes():
                 base = folder_paths.get_directory_by_type(str(f.get("type") or "output"))
                 if not base:
                     continue
-                p = os.path.realpath(os.path.join(base, str(f.get("subfolder") or ""), str(f.get("filename") or "")))
-                if lib.inside(p, base) and os.path.isfile(p):
+                p = save_paths.inside(base, os.path.join(str(f.get("subfolder") or ""), str(f.get("filename") or "")))
+                if p:
                     paths.append(p)
 
             def work():

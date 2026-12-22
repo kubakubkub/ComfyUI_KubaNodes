@@ -152,7 +152,10 @@ def _reference_options(line: str, line_no: int, field: str = "reference") -> lis
         return [Option("no ref", reference="")]
     # 'folder | 12' = 12 images spread evenly over the folder; 'folder | 12 | 5' = the same, starting 5 further
     path, *pick = [p.strip() for p in value.split("|")]
-    path = path.strip('"')
+    try:
+        path = save_paths.typed(path)
+    except ValueError as e:
+        raise SheetError(f"line {line_no}: {field}: {e}") from None
     if os.path.isdir(path):
         files = sorted(f for f in os.listdir(path) if f.lower().endswith(IMAGE_EXT))
         if not files:

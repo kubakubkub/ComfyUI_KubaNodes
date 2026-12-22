@@ -27,6 +27,8 @@ import sqlite3
 import threading
 import time
 
+from . import save_paths
+
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif"}
 AUDIO_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
@@ -301,13 +303,7 @@ def workflow_of(path: str):
 
 
 # ------------------------------------------------------------------------------------------------ the database
-def _norm(p):
-    return os.path.normcase(os.path.realpath(p))
-
-
-def inside(path, root):
-    path, root = _norm(path), _norm(root)
-    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+inside = save_paths.within                 # (path, root), links followed
 
 
 class Library:
@@ -362,7 +358,7 @@ class Library:
         return None
 
     def add_root(self, folder: str) -> str:
-        p = os.path.realpath(os.path.expanduser(str(folder or "").strip().strip('"')))
+        p = os.path.realpath(save_paths.typed(folder))
         if not folder or not os.path.isdir(p):
             raise ValueError(f"not a folder on this computer: {folder}")
         if os.path.dirname(p) == p:
@@ -372,7 +368,8 @@ class Library:
         return p
 
     def remove_root(self, folder: str) -> int:
-        p = os.path.realpath(folder)
+        # as it is in the list (a mapped drive is stored under its server's name), else a typed folder
+        p = folder if folder in self.roots() else os.path.realpath(save_paths.typed(folder))
         with self.lock, self.con:
             self.con.execute("DELETE FROM roots WHERE path = ?", (p,))
             ids = [r["id"] for r in self.con.execute("SELECT id, path FROM files") if inside(r["path"], p)

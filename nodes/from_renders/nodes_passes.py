@@ -24,10 +24,7 @@ log = logging.getLogger("KUBA.regions")
 CATEGORY = "kubakub/3d/from renders"
 
 
-def _clean(path):
-    raw = (path or "").strip().strip('"').strip("'")
-    out = os.path.expandvars(os.path.expanduser(raw))
-    return save_paths.local(out)
+_clean = save_paths.typed
 
 
 class KUBA_RenderPasses(io.ComfyNode):

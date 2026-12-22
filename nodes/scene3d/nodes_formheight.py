@@ -22,6 +22,7 @@ from comfy_api.latest import io, ui
 
 from ...kubakub import formheight as fh
 from ...kubakub import imio
+from ...kubakub import model_files
 from ...kubakub.io_types import SceneType
 from ...kubakub.scene3d import scene_ids
 from ...kubakub.scene3d.bridge import clean_path
@@ -118,6 +119,7 @@ class KUBA_FormHeight(io.ComfyNode):
                 look = _look_of_mesh(model, len(mv), len(mf), fh.shown)
         elif path:
             loaded, mv, mf = _load(path, "model_file", NAME)
+            notes += model_files.left_out(loaded)
             if colours:
                 look = _look_of_file(loaded, fh.shown)
         else:

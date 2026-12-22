@@ -20,9 +20,10 @@ class SaveTrimeshGLB:
     CATEGORY = "kubakub/3d/fabricate"
 
     def save(self, trimesh, filename):
-        output_dir = os.path.realpath(folder_paths.get_output_directory())
-        base = os.path.realpath(os.path.join(output_dir, filename.strip().strip("/\\") or "trellis_output"))
-        if not base.startswith(output_dir + os.sep):
+        from ...kubakub import save_paths
+        base = save_paths.inside(folder_paths.get_output_directory(), filename.strip().strip("/\\") or "trellis_output",
+                                 exists=False)
+        if not base:
             raise ValueError(f"filename must stay inside the output folder: {filename}")
         os.makedirs(os.path.dirname(base), exist_ok=True)   # 'sub/name' works
         i = 1

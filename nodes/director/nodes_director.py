@@ -41,6 +41,7 @@ from ...kubakub.director.blend import MODES
 from ...kubakub.io_types import DirectorType, RegionsType, SceneType, TracksType
 from ...kubakub.types import Regions
 from ...kubakub import imio
+from ...kubakub import save_paths
 
 log = logging.getLogger("KUBA.regions")
 
@@ -76,9 +77,8 @@ FILE_CACHE_BYTES = 2 << 30         # at most ~2 GB of decoded imports kept betwe
 def _load_input_file(name):
     """'kuba_director/x.png' from ComfyUI's input folder -> RGBA float (read only, shared between runs), or None.
     Decoded once per file version (path + size + mtime); an edited or replaced file is read again."""
-    base = os.path.realpath(folder_paths.get_input_directory())
-    path = os.path.realpath(os.path.join(base, name))
-    if not path.startswith(base + os.sep) or not os.path.isfile(path) or md.is_video(path):
+    path = _input_path(name)
+    if not path or md.is_video(path):
         return None
     st = os.stat(path)
     key = (path, st.st_size, st.st_mtime_ns)
@@ -228,16 +228,12 @@ def _projector_image(doc, layer_id, source, base, sources, labels, table, mask_c
 
 def _input_path(name):
     """A file in ComfyUI's input folder (no escaping it), or None."""
-    base = os.path.realpath(folder_paths.get_input_directory())
-    path = os.path.realpath(os.path.join(base, name))
-    return path if path.startswith(base + os.sep) and os.path.isfile(path) else None
+    return save_paths.inside(folder_paths.get_input_directory(), name)
 
 
 def _output_path(name):
     """A file in ComfyUI's output folder (no escaping it), or None."""
-    base = os.path.realpath(folder_paths.get_output_directory())
-    path = os.path.realpath(os.path.join(base, name))
-    return path if path.startswith(base + os.sep) and os.path.isfile(path) else None
+    return save_paths.inside(folder_paths.get_output_directory(), name)
 
 
 def _source_video(ref):
@@ -280,7 +276,7 @@ def _doc_names_paths(doc):
 def _local_file(p):
     """An absolute path on a local drive (no UNC / device paths: isfile would already open SMB), or None."""
     p = os.path.expandvars(str(p or "").strip().strip('"'))
-    if not p or p.replace("/", "\\").startswith("\\\\"):
+    if not p or save_paths.is_network(p):
         return None
     drive = os.path.splitdrive(p)[0]
     return p if len(drive) == 2 and drive[1] == ":" and os.path.isabs(p) and os.path.isfile(p) else None
@@ -631,9 +627,8 @@ def timeline_audio(doc, sample_rate=44100):
     name = str(a.get("file") or "")
     wave, sr, note = None, sample_rate, ""
     if name:
-        base = os.path.realpath(folder_paths.get_input_directory())
-        path = os.path.realpath(os.path.join(base, name))
-        if path.startswith(base + os.sep) and os.path.isfile(path):
+        path = _input_path(name)
+        if path:
             from comfy_extras.nodes_audio import load as load_audio
             wave, sr = load_audio(path)
             wave = wave.float()
@@ -887,8 +882,9 @@ def file_stamps(doc):
     if not isinstance(doc, dict):
         return out
     au = str(((doc.get("timeline") or {}).get("audio") or {}).get("file") or "")
-    if au and os.path.isfile(os.path.join(folder_paths.get_input_directory(), au)):
-        out.append(_stamp(au, os.path.join(folder_paths.get_input_directory(), au)))
+    aup = _input_path(au)
+    if aup:
+        out.append(_stamp(au, aup))
     pmsrc = str(((doc.get("projection_mask") or {}) if isinstance(doc.get("projection_mask"), dict) else {}).get("source") or "")
     pmp = _local_file(pmsrc[5:]) if pmsrc.startswith("path:") else _input_path(pmsrc[5:]) if pmsrc.startswith("file:") else None
     if pmp:                                       # the mask file can change on disk without the document changing
@@ -900,8 +896,8 @@ def file_stamps(doc):
             if md.is_video(ref):
                 p = _source_video(ref)
             else:
-                p = os.path.join(folder_paths.get_input_directory(), ref[5:]) if ref.startswith("file:") else None
-            if p and os.path.isfile(p):
+                p = _input_path(ref[5:]) if ref.startswith("file:") else None
+            if p:
                 out.append(_stamp(ref, p))
     return out
 
@@ -1232,9 +1228,8 @@ def _register_routes():
         try:
             ref = (await request.json()).get("image") or {}
             root = folder_paths.get_input_directory() if ref.get("type") == "input" else folder_paths.get_temp_directory()
-            root = os.path.realpath(root)
-            path = os.path.realpath(os.path.join(root, ref.get("subfolder", ""), ref.get("filename", "")))
-            if not path.startswith(root + os.sep) or not os.path.isfile(path):
+            path = save_paths.inside(root, os.path.join(str(ref.get("subfolder") or ""), str(ref.get("filename") or "")))
+            if not path:
                 return web.json_response({"error": "image not found"}, status=404)
             img = imio.imread(path, cv2.IMREAD_COLOR)
             rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255

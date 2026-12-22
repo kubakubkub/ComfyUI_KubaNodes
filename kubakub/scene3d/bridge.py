@@ -44,6 +44,23 @@ def _pack_settings():
 kst = _pack_settings()
 
 
+def _save_paths():
+    """kubakub/save_paths.py; loaded by path when this module is imported on its own."""
+    try:
+        from .. import save_paths
+        return save_paths
+    except ImportError:
+        import importlib.util
+        p = os.path.join(HERE, "..", "save_paths.py")
+        spec = importlib.util.spec_from_file_location("kubakub_save_paths", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+sp = _save_paths()
+
+
 def _in_comfy_folders(path) -> bool:
     """The path lies in a folder a request can put files into (ComfyUI's input, output, temp, user)."""
     try:
@@ -52,8 +69,7 @@ def _in_comfy_folders(path) -> bool:
                  folder_paths.get_user_directory()]
     except Exception:  # noqa: BLE001      no ComfyUI here (the tests)
         return False
-    real = os.path.normcase(os.path.realpath(path))
-    return any(real == r or real.startswith(r + os.sep) for r in (os.path.normcase(os.path.realpath(x)) for x in roots if x))
+    return any(sp.within(path, r) for r in roots if r)
 
 
 def _installed_blender(exe) -> bool:
@@ -61,7 +77,7 @@ def _installed_blender(exe) -> bool:
     kubakub.ini, or the one on PATH. Links are followed first."""
     real = os.path.normcase(os.path.realpath(exe))
     for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")) if os.name == "nt" else ():
-        if root and real.startswith(os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep):
+        if root and sp.within(real, root):
             return True
     own = kst.get("blender", "").strip().strip('"')
     if own and os.path.isdir(own):
@@ -75,7 +91,7 @@ def find_blender(explicit: str = "") -> str:
         if cand:
             if i == 0:          # typed into a node, so it can come from a stranger's workflow: only a local blender
                 name = os.path.basename(cand.replace("\\", "/").rstrip("/")).lower()
-                if cand.replace("/", "\\").startswith("\\\\"):
+                if sp.is_network(cand):
                     raise ValueError("blender_path: a network path is not started from a node. "
                                      "Set  blender = ...  in kubakub.ini [settings] instead.")
                 if not os.path.isabs(cand):
@@ -114,12 +130,7 @@ def find_blender(explicit: str = "") -> str:
 
 def clean_path(path: str) -> str:
     """A path as typed (quotes from 'Copy as path', %VAR%, ~) -> the file path the export uses."""
-    raw = (path or "").strip().strip('"').strip("'")
-    out = os.path.expandvars(os.path.expanduser(raw))
-    if out.replace("/", "\\").startswith("\\\\"):     # as save_paths.local (this file also runs on its own)
-        raise ValueError("a network path (\\\\server\\share) is not opened from a node. Give the share a drive letter "
-                         "in Windows (Map network drive) and use that path.")
-    return out
+    return sp.typed(path)
 
 
 def _file_stamps(obj, out):

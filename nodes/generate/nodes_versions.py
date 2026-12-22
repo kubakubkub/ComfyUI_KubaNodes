@@ -74,6 +74,7 @@ _PATCHED_MAX = 12
 def _with_lora(model, name: str, strength: float):
     if not name or strength == 0:
         return model
+    save_paths.local(name)
     file = vs.match_lora(name, folder_paths.get_filename_list("loras")) if not os.path.isfile(name) else name
     key = (id(model), rc.identity(model), file, float(strength))
     hit = _PATCHED.get(key)
