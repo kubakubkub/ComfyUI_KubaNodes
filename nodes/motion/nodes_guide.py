@@ -85,8 +85,9 @@ class KUBA_MotionGuide(io.ComfyNode):
                                tooltip="Size of the first stage (the guide is scaled to it, sides in steps of 32). "
                                        "With the upscaler the video is twice as wide and high. 0.2 is safe on 12 GB."),
                 io.LatentUpscaleModel.Input("upscale_model", optional=True,
-                                            tooltip="LTX latent spatial upscaler x2: adds a sharper second stage "
-                                                    "(LTX only; H3 has none)."),
+                                            tooltip="Latent upscaler x2 of the same model family (LTX spatial "
+                                                    "upscaler, or MiniMax H3 latent upscaler): adds a sharper "
+                                                    "second stage."),
                 io.Audio.Input("audio", optional=True,
                                tooltip="A sound the video is sampled with (held as it is), e.g. the director's. "
                                        "It is passed on, cut to the video's length."),
@@ -155,9 +156,12 @@ class KUBA_MotionGuide(io.ComfyNode):
         fam, prof, ops = nv.model_setup(cls, model, schedule, steps, clip=clip, vae=vae, audio_vae=audio_vae)
         t0 = time.perf_counter()
         notes = []
-        if upscale_model is not None and fam == "h3":
-            notes.append("upscale_model: there is no latent upscaler for MiniMax H3, so one stage")
-            upscale_model = None
+        if upscale_model is not None:
+            up, want = vm.upscaler_family(upscale_model), "h3" if fam == "h3" else "ltx"
+            if up != want and (up is not None or fam == "h3"):
+                notes.append(f"upscale_model is not a {vm.NAMES[want]} latent upscaler, so one stage: connect the "
+                             f"{vm.NAMES[want]} one for a second stage")
+                upscale_model = None
         if audio is not None and audio["waveform"].dim() != 3:              # [channels, samples] -> a batch of one
             audio = dict(audio, waveform=audio["waveform"].reshape(1, -1, audio["waveform"].shape[-1]))
         if guide is None:
@@ -284,6 +288,10 @@ class KUBA_MotionGuide(io.ComfyNode):
             lines += curve_lines
             if share < 0.02:
                 lines.append("almost nothing of the repaint shows: the mask is black or the curve stays at 0 (check repaint_mask, curve_from / curve_to)")
+        few = vd.few_steps_note(sig1)
+        if few:
+            lines.insert(1, few)
+            log.warning("[KUBA regions] motion guide: %s", few)
         if r >= 1.0:
             lines.append("repaint 1: the guide is ignored, this is a plain text to video. Lower it to about 0.91 to follow the guide.")
         elif r > 0.93:

@@ -77,7 +77,9 @@ schedule; the first lines of its **report** say what it took:
 
 Two advanced widgets override it when your files have other names: **schedule** (auto / fast / full steps) and
 **steps** (0 = what the model needs). Differences of H3: it renders at its own 24 fps (17k + 5 frames), mapped back
-onto the node's frames by time; it has no latent upscaler (the second stage is left out and the report says so);
+onto the node's frames by time; the region video sampler
+runs it in one stage (the report says so), kubakub motion guide adds a second stage when the MiniMax H3 latent upscaler
+is connected;
 at cfg 1 the negative prompt is not used. A dense H3 LoRA on a pruned model may log AdaLN keys it cannot load: that
 part is tiny, the LoRA works.
 
