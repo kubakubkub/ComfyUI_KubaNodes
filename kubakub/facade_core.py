@@ -17,6 +17,7 @@ import colorsys
 import fnmatch
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -97,6 +98,15 @@ def parse_color_names(text: str):
 # mode 1: flat colour regions
 # --------------------------------------------------------------------------
 
+def _colours_in(packed: np.ndarray):
+    """(the 24 bit colours in it, sorted, their counts), as np.unique; a big picture is counted instead of sorted."""
+    if packed.size < 1 << 20:
+        return np.unique(packed, return_counts=True)
+    cnt = np.bincount(packed.ravel(), minlength=1 << 24)
+    uniq = np.flatnonzero(cnt)
+    return uniq, cnt[uniq]
+
+
 def build_palette(rgb: np.ndarray, tolerance: float, min_pixels: int, max_colors: int = 256):
     """
     The distinct flat colours of a matrix, most common first.
@@ -116,7 +126,7 @@ def build_palette(rgb: np.ndarray, tolerance: float, min_pixels: int, max_colors
     # A noisy (e.g. JPEG) matrix has almost no uniform pixels; count all of them then.
     sample = packed[uniform] if uniform.mean() > 0.10 else packed.ravel()
 
-    uniq, counts = np.unique(sample, return_counts=True)
+    uniq, counts = _colours_in(sample)
     order = np.argsort(-counts, kind="stable")
     colors = np.stack([(uniq >> 16) & 255, (uniq >> 8) & 255, uniq & 255], axis=1).astype(np.float32)
 
@@ -145,7 +155,7 @@ def quantize_to_palette(rgb: np.ndarray, palette: np.ndarray, max_distance: floa
     given to the spatially nearest region instead (fill_unassigned).
     """
     packed = _pack(rgb).ravel()
-    uniq, inverse = np.unique(packed, return_inverse=True)
+    uniq, _ = _colours_in(packed)
     colors = np.stack([(uniq >> 16) & 255, (uniq >> 8) & 255, uniq & 255], axis=1).astype(np.float32)
     nearest = np.empty(len(uniq), dtype=np.int32)
     step = 65536
@@ -154,7 +164,11 @@ def quantize_to_palette(rgb: np.ndarray, palette: np.ndarray, max_distance: floa
         idx = d.argmin(axis=1)
         far = d[np.arange(len(idx)), idx] > max_distance ** 2
         nearest[s:s + step] = np.where(far, -1, idx)
-    return nearest[inverse].reshape(rgb.shape[:2])
+    if packed.size < 1 << 20:
+        return nearest[np.searchsorted(uniq, packed)].reshape(rgb.shape[:2])
+    lut = np.empty(1 << 24, np.int32)                # colour -> palette index
+    lut[uniq] = nearest
+    return lut[packed].reshape(rgb.shape[:2])
 
 
 def label_color_regions(rgb, tolerance, min_area, split_disconnected):
@@ -162,19 +176,19 @@ def label_color_regions(rgb, tolerance, min_area, split_disconnected):
     palette = build_palette(rgb, tolerance, max(16, min_area // 2))
     # a floor under the match distance, so tolerance 0 still accepts a flat fill with tiny noise
     pal_idx = quantize_to_palette(rgb, palette, max(float(tolerance), 8.0))
+    if not split_disconnected:                       # one region per colour that is there: a table instead of a loop
+        there = np.bincount(pal_idx.ravel() + 1, minlength=len(palette) + 1)[1:] > 0
+        to_label = np.append(np.where(there, np.cumsum(there) - 1, -1), -1).astype(np.int32)        # [-1] stays -1
+        return to_label[pal_idx], [{"color": tuple(c)} for c, t in zip(palette, there) if t]
     labels = np.full(pal_idx.shape, -1, dtype=np.int32)
     meta = []
     for p, color in enumerate(palette):
         m = pal_idx == p
         if not m.any():
             continue
-        if split_disconnected:
-            k, cc = cv2.connectedComponents(m.astype(np.uint8), connectivity=4, ltype=cv2.CV_32S)
-            labels[m] = cc[m] - 1 + len(meta)
-            meta.extend({"color": tuple(color)} for _ in range(k - 1))
-        else:
-            labels[m] = len(meta)
-            meta.append({"color": tuple(color)})
+        k, cc = cv2.connectedComponents(m.astype(np.uint8), connectivity=4, ltype=cv2.CV_32S)
+        labels[m] = cc[m] - 1 + len(meta)
+        meta.extend({"color": tuple(color)} for _ in range(k - 1))
     return labels, meta
 
 
@@ -276,15 +290,19 @@ def read_mask_png(path: str) -> np.ndarray:
     img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise ValueError(f"cannot decode {path}")
-    scale = 65535.0 if img.dtype == np.uint16 else 255.0
-    img = img.astype(np.float32) / scale
-    if img.ndim == 3 and img.shape[2] == 4 and img[..., 3].min() < img[..., 3].max():
-        value = img[..., 3]
-    elif img.ndim == 3:
-        value = img[..., :3].mean(axis=2)
+    if img.dtype not in (np.uint8, np.uint16):       # another picture type that is only called .png
+        img = img.astype(np.float32) / 255.0
+        top = 1.0
     else:
-        value = img
-    return value > 0.5
+        top = np.iinfo(img.dtype).max                # compared in the file's own numbers: no float copy of a 4K picture
+    if img.ndim == 3 and img.shape[2] == 4:
+        alpha = cv2.extractChannel(img, 3)
+        if alpha.min() < alpha.max():
+            return alpha > top / 2
+    if img.ndim == 3:
+        n = min(3, img.shape[2])
+        return sum(img[..., c].astype(np.float32) for c in range(n)) > n * top / 2
+    return img > top / 2
 
 
 def group_name_from_stem(stem: str) -> str:
@@ -323,12 +341,14 @@ def label_mask_folder(folder, width, height, recursive=False, scope_masks="", ta
 
     top = os.path.basename(folder.rstrip("\\/")) or "masks"
     entries = []
-    for f in files:
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        masks = list(pool.map(lambda f: read_mask_png(os.path.join(folder, f)), files))
+    for f, mask in zip(files, masks):
         group = None
         if group_by == "folder":
             group = f.rsplit("/", 1)[0].replace("/", "_") if "/" in f else top
         entries.append({"source": f, "name": os.path.splitext(f.rsplit("/", 1)[-1])[0],
-                        "mask": read_mask_png(os.path.join(folder, f)), "group": group})
+                        "mask": mask, "group": group})
     return label_masks(entries, width, height, scope_masks=scope_masks, tag_only_masks=tag_only_masks,
                        split_masks=split_masks, min_part_area=min_part_area)
 

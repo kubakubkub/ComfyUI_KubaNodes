@@ -161,6 +161,34 @@ def test_no_split():
     return f"{n} regions"
 
 
+def test_same_as_before():
+    """The quick ways give the same: counting colours, the colour table, reading a mask PNG."""
+    rng = np.random.default_rng(2)
+    rgb = rng.integers(0, 6, (1100, 1000, 3), np.uint8) * 40              # over a million pixels: counted, not sorted
+    pal = fc.build_palette(rgb, 30, 50)
+    small = np.concatenate([fc.quantize_to_palette(rgb[i:i + 500], pal, 30.0) for i in range(0, 1100, 500)])
+    assert np.array_equal(fc.quantize_to_palette(rgb, pal, 30.0), small)
+    packed = fc._pack(rgb)
+    assert all(np.array_equal(a, b) for a, b in zip(fc._colours_in(packed), np.unique(packed, return_counts=True)))
+    with tempfile.TemporaryDirectory() as d:
+        n = 0
+        for dt in (np.uint8, np.uint16):
+            top = np.iinfo(dt).max
+            for ch in (1, 3, 4):
+                a = rng.integers(0, top + 1, (64, 64, ch)).astype(dt)
+                a[:8], a[8:16] = top // 2, top // 2 + 1                     # the two values around the middle
+                for flat in ((False, True) if ch == 4 else (False,)):
+                    if flat:
+                        a[..., 3] = top
+                    p = os.path.join(d, "m.png")
+                    cv2.imencode(".png", a if ch > 1 else a[..., 0])[1].tofile(p)
+                    f = a.astype(np.float32) / float(top)
+                    want = f[..., 3] if ch == 4 and not flat else f[..., :3].mean(axis=2) if ch > 1 else f[..., 0]
+                    assert np.array_equal(fc.read_mask_png(p), want > 0.5), (dt, ch, flat)
+                    n += 1
+    return f"{n} kinds of PNG"
+
+
 def test_drop_small():
     img = color_matrix()
     labels, atlas = fc.build_atlas(img, mode="color_regions", min_region_area=20000,
@@ -301,7 +329,7 @@ def test_full_size():
 
 
 def main():
-    tests = [test_color_regions, test_color_names, test_no_split, test_drop_small,
+    tests = [test_color_regions, test_color_names, test_no_split, test_same_as_before, test_drop_small,
              test_line_drawing, test_line_gap, test_mask_folder, test_mask_folder_groups,
              test_empty_folder_error]
     if "--full" in sys.argv:

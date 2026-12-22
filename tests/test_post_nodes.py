@@ -139,6 +139,18 @@ try:
     r = npo.KUBA_Retime.execute(frames, 0.5, 10, "nearest", fps=25.0).result
     check("retime by frame count: 5 -> 10 frames play at 50 fps, as long as before (0.2 s)",
           r[1] == 10 and abs(r[2] - 50.0) < 1e-9 and abs(r[3] - 0.2) < 1e-9, str(r[1:]))
+    made, flow_ = [], pp._flow
+    pp._flow = lambda a, b, *k: (made.append(1), flow_(a, b, *k))[1]
+    try:
+        r = npo.KUBA_Retime.execute(frames, 0.25, 0, "flow").result[0].numpy()
+        once = len(made)
+        ts = [float(t) for t in pp.retime_times(5, 0.25, 0)]
+        fr = [f.numpy() for f in frames]
+        want = [pp.between(fr[min(int(t), 3)], fr[min(int(t), 3) + 1], t - min(int(t), 3), "flow") for t in ts]
+    finally:
+        pp._flow = flow_
+    check("retime: the flows of two frames are made once for all their in-betweens, the frames are the same",
+          once == 8 and len(made) - once == 24 and np.array_equal(r, np.stack(want)), f"{once} flows, {len(ts)} frames")
     check("retime_fps: one frame keeps the fps", pp.retime_fps(1, 8, 25.0, True) == (25.0, 8 / 25.0))
 
     # --- burn in
