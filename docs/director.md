@@ -273,7 +273,8 @@ clip it to regions or mask it. It does not count as a placed object (no region, 
   are converted on import (ComfyUI's loaders ignore them); untagged HD video is read as Rec.709; 10/12-bit video
   keeps its precision; every exported video is tagged Rec.709.
 - **Export** (director inputs `export`, `export_scale`, `export_alpha`, `export_name`): the whole timeline at the
-  delivery size, streamed frame by frame (no RAM limit), into `output/kubakub_director/<name>_<time>/`: PNG sequence
+  delivery size, streamed frame by frame (no RAM limit), into `output/kubakub_director/<name>_<time>/` (while it is
+  written the name has `.part` in it; a file without it is complete): PNG sequence
   8/16 bit (+ .wav), ProRes 4444 (alpha) / 422 HQ, H.264 4:2:0 or 4:4:4 10 bit, H.265 10 bit, preview. With
   `export_alpha` the base is left out and the layers (x the projection mask) become the alpha. Only PNG sequences
   and ProRes 4444 carry alpha; with another format the report says that the alpha was not written.

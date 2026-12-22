@@ -19,8 +19,10 @@ Formats (FORMATS keys):
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
+import time
 import wave
 
 import cv2
@@ -69,6 +71,18 @@ def write_wav(path, wave_2xs, sr):
         w.setnchannels(a.shape[0]); w.setsampwidth(3); w.setframerate(int(sr)); w.writeframes(raw)
 
 
+def _rename(part, final):
+    """A finished file or folder gets its final name (Windows: a scanner may still hold it for a moment)."""
+    for k in range(10):
+        try:
+            os.replace(part, final)
+            return
+        except OSError:
+            if k == 9:
+                raise
+            time.sleep(0.2)
+
+
 def ordered(pool, fn, items, ahead):
     """fn(x) for every x on the pool, results in order; at most `ahead` frames are submitted and not yet taken, so
     finished frames never pile up behind a slow consumer."""
@@ -89,7 +103,9 @@ def ordered(pool, fn, items, ahead):
 class Writer:
     """
     Streams frames into a file (or a PNG sequence). write(rgb, alpha=None) takes float (h, w, 3) straight colour and
-    an optional (h, w) alpha; frames must arrive in order. close() -> the written files. alpha_note: a report line
+    an optional (h, w) alpha; frames must arrive in order. close() -> the written files. Until then everything is
+    called '<name>.part...': a file (or folder of frames) with its final name is always complete. abort() ends an
+    export that was stopped or failed. alpha_note: a report line
     when alpha was asked for and the format cannot carry it (the alpha is then left out), else ''.
     The same in two steps for a render pool: prep(i, rgb, alpha) quantises (and for PNGs encodes and writes frame i)
     in any thread, put(item) hands the results over in order; video frames go to ffmpeg from a writer thread.
@@ -113,20 +129,22 @@ class Writer:
         os.makedirs(out_dir, exist_ok=True)
         wav = None
         if audio is not None and np.asarray(audio).size and np.abs(audio).max() > 0:
-            wav = os.path.join(out_dir, f"{name}.wav")
+            wav = os.path.join(out_dir, f"{name}.part.wav")
             write_wav(wav, audio, sr)
+        self.wav, self.parts = wav, []                   # parts: (name while writing, final name)
         if self.f.get("png"):
             self.proc = None
-            self.seq_dir = os.path.join(out_dir, f"{name}_png")
+            self.seq_dir = os.path.join(out_dir, f"{name}_png.part")
             os.makedirs(self.seq_dir, exist_ok=True)
-            self.files.append(self.seq_dir)
+            self.parts.append((self.seq_dir, os.path.join(out_dir, f"{name}_png")))
             if wav:
-                self.files.append(wav)
+                self.parts.append((wav, os.path.join(out_dir, f"{name}.wav")))
+            self.files = [b for _, b in self.parts]
             return
         # video: rawvideo in (16-bit), the Rec.709 conversion and tags explicit
         ow, oh = (self.w // 2 - (self.w // 2) % 2, self.h // 2 - (self.h // 2) % 2) if self.f.get("half") else (self.w, self.h)
         pix = self.f["pix_a"] if self.alpha and self.f.get("pix_a") else self.f["pix"]
-        out = os.path.join(out_dir, f"{name}{self.f['ext']}")
+        out = os.path.join(out_dir, f"{name}.part{self.f['ext']}")
         infmt = "rgba64le" if self.alpha else "rgb48le"
         vf = f"scale={ow}:{oh}:flags=area:out_color_matrix=bt709:out_range=tv,format={pix}" if (ow, oh) != (self.w, self.h) else              f"scale=out_color_matrix=bt709:out_range=tv,format={pix}"
         args = [md.ffmpeg_exe(), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", infmt, "-s", f"{self.w}x{self.h}",
@@ -140,8 +158,8 @@ class Writer:
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                      creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         threading.Thread(target=lambda: self.err.append(self.proc.stderr.read()), daemon=True).start()
-        self.files.append(out)
-        self.wav = wav
+        self.parts.append((out, os.path.join(out_dir, f"{name}{self.f['ext']}")))
+        self.files = [b for _, b in self.parts]
         import queue
         self.q = queue.Queue(maxsize=self.QUEUE)
         self.feeder = threading.Thread(target=self._feed, daemon=True)
@@ -169,6 +187,13 @@ class Writer:
             buf.tofile(os.path.join(self.seq_dir, f"{self.name}_{i:06d}.png"))
             return None
         return px.astype("<u2")
+
+    def again(self, i, src, item):
+        """Frame i has the same pixels as frame src, whose prep() result is `item` -> what put() takes (a PNG is
+        copied under its own number). src has to be prepared already."""
+        if self.proc is None:
+            shutil.copyfile(*(os.path.join(self.seq_dir, f"{self.name}_{k:06d}.png") for k in (src, i)))
+        return item
 
     def put(self, item):
         """prep()'s result, in frame order: a PNG is already on disk, a video frame is queued for ffmpeg."""
@@ -200,7 +225,51 @@ class Writer:
                 err.__cause__ = e
                 self.fail = err
 
+    def _remove(self, *paths):
+        for p in paths:
+            try:
+                if p:
+                    os.remove(p)
+            except OSError:
+                pass
+
+    def abort(self):
+        """The export was stopped or failed: ends the encoder and removes the unfinished video and its sound. PNG
+        frames that are written stay, in '<name>_png.part'. -> a line that says what is left ('' = nothing)."""
+        if self.proc is not None:
+            if self.fail is None:
+                self.fail = RuntimeError("the export was stopped")    # the writer thread drops what is still queued
+            self.proc.kill()
+            self.q.put(None)
+            self.feeder.join()
+            self.proc.wait()
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+            self._remove(self.parts[0][0])
+        self._remove(self.wav)
+        left = len(os.listdir(self.seq_dir)) if self.proc is None and os.path.isdir(self.seq_dir) else 0
+        for d in (None if self.proc else self.seq_dir, self.dir):      # nothing in it: no empty folder either
+            try:
+                if d:
+                    os.rmdir(d)
+            except OSError:
+                pass
+        return f"unfinished export: {left} frames are in {self.seq_dir}" if left else ""
+
     def close(self):
+        try:
+            self._finish()
+        except BaseException:
+            self.abort()
+            raise
+        for part, final in self.parts:
+            _rename(part, final)
+        return self.files
+
+    def _finish(self):
+        """Everything written and the encoder ended well, or its error."""
         if self.proc is not None:
             self.q.put(None)                             # the queued frames go in first
             self.feeder.join()
@@ -213,9 +282,4 @@ class Writer:
                 raise self.fail
             if code != 0:
                 raise RuntimeError("the encoder failed: " + b"".join(self.err).decode("utf-8", "replace")[-400:])
-            if getattr(self, "wav", None):
-                try:
-                    os.remove(self.wav)                  # muxed into the video
-                except OSError:
-                    pass
-        return self.files
+            self._remove(self.wav)                       # muxed into the video
