@@ -664,6 +664,33 @@ def _relight_frames(sc, cob, R, frames, placed_objects, out, r, per, lits):
     return lit, env
 
 
+def linked_files():
+    """The other files the open scene takes its shapes from: linked .blend libraries (also through each other), caches
+    (.abc, .usd, mesh caches) and pictures that move the surface (displacement, geometry nodes). Not the pictures of the
+    materials: everything is rendered in clay."""
+    found = []
+    for col in (bpy.data.libraries, bpy.data.cache_files):
+        found += [(q.filepath, None) for q in col]
+    for ob in bpy.data.objects:
+        for m in getattr(ob, "modifiers", ()):
+            if m.type == "MESH_CACHE":
+                found.append((m.filepath, ob.library))
+    pics = [t.image for t in bpy.data.textures if getattr(t, "image", None)]
+    for ng in bpy.data.node_groups:
+        if ng.bl_idname == "GeometryNodeTree":
+            pics += [getattr(n, "image", None) for n in ng.nodes]
+            pics += [s.default_value for n in ng.nodes for s in n.inputs if s.type == "IMAGE"]
+    found += [(p.filepath, p.library) for p in pics if p is not None and p.source != "GENERATED" and not p.packed_file]
+    out = {}
+    for name, lib in found:
+        if name:
+            p = os.path.abspath(bpy.path.abspath(name, library=lib))
+            if os.path.isfile(p):
+                st = os.stat(p)
+                out[p] = [st.st_size, st.st_mtime_ns]
+    return out
+
+
 def main(job=None):
     if job is None:
         job = json.load(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8"))
@@ -671,6 +698,10 @@ def main(job=None):
     os.makedirs(out, exist_ok=True)
     t0 = time.time()
     open_file(job["file"])
+    try:                                              # noted next to the result: an edited library is a new export (bridge.py)
+        json.dump(linked_files(), open(os.path.join(out, "linked.json"), "w", encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001      a help for the cache only
+        log(f"linked files not listed: {e}")
     src = bpy.context.scene
     if job.get("frame", -1) >= 0:
         src.frame_set(int(job["frame"]))
@@ -968,12 +999,12 @@ LOADED = {}
 
 def _scene_key(job):
     return json.dumps([job.get("file"), job.get("camera"), job.get("frame"), job.get("unit_scale"), job.get("view"),
-                       job.get("projector"), job.get("surroundings"), job.get("live_camera")])
+                       job.get("projector"), job.get("surroundings"), job.get("live_camera"), job.get("stamp")])
 
 
 def serve(idle_s=600.0):
     """
-    Stay open for jobs: one job-file path per line on stdin, 'KUBA_DONE' / 'KUBA_FAIL <msg>' on stdout.
+    Stay open for jobs: one '<id><tab><job file>' per line on stdin, 'KUBA_DONE <id>' / 'KUBA_FAIL <id> <msg>' on stdout.
     For relight jobs the loaded scene is kept while the file stays the same (only lights, world and materials
     change), so a preview skips Blender's start, the file load and the GPU setup; other jobs (views, scene
     exports) load their file but skip Blender's start. Quits after idle_s without a job (never during one),
@@ -994,7 +1025,7 @@ def serve(idle_s=600.0):
     threading.Thread(target=watchdog, daemon=True).start()
     print("KUBA_READY", flush=True)
     for line in sys.stdin:
-        path = line.strip()
+        jid, _, path = line.strip().partition("\t")
         if not path:
             continue
         last[0] = time.time()
@@ -1013,12 +1044,12 @@ def serve(idle_s=600.0):
                 if not job.get("relight"):
                     LOADED.clear()                    # main() replaces the scene the relight jobs kept
                 main(job)
-            print("KUBA_DONE", flush=True)
+            print(f"\nKUBA_DONE {jid}", flush=True)     # on a line of its own, whatever was printed before
         except Exception as e:  # noqa: BLE001
             LOADED.clear()
             PIECES.clear()
             traceback.print_exc()
-            print(f"KUBA_FAIL {e}".replace("\n", " "), flush=True)
+            print("\n" + f"KUBA_FAIL {jid} {e}".replace("\n", " "), flush=True)
         busy[0] = False
         last[0] = time.time()
 

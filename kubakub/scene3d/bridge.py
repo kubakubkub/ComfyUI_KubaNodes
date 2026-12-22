@@ -17,8 +17,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
+import weakref
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "blender_export.py")
@@ -140,9 +142,67 @@ def _file_stamps(obj, out):
     return out
 
 
+def stamps(files) -> dict:
+    """{path: [size, mtime_ns]} of files as they are now ([0, 0] = missing)."""
+    out = {}
+    for p in files:
+        try:
+            st = os.stat(p)
+            out[p] = [st.st_size, st.st_mtime_ns]
+        except (OSError, ValueError):
+            out[p] = [0, 0]
+    return out
+
+
+def _linked_file(path, cache_root) -> str:
+    """Where the files a scene file links to are noted (one note per version of the scene file)."""
+    st = os.stat(path)
+    name = hashlib.sha1(f"{os.path.abspath(path).lower()}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8", "replace")).hexdigest()[:16]
+    return os.path.join(cache_root, LINKED, name + ".json")
+
+
+def _linked(path, cache_root) -> dict:
+    try:
+        with open(_linked_file(path, cache_root), encoding="utf-8") as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_linked(path, cache_root, folder):
+    """Blender wrote linked.json into a job's folder: the files the scene takes its shapes from (linked .blend libraries,
+    point caches ...). Noted with the size and time they had when the scene was read for the first time."""
+    try:
+        with open(os.path.join(folder, "linked.json"), encoding="utf-8") as f:
+            now = json.load(f)
+        have = _linked(path, cache_root)
+        if any(p not in have for p in now):
+            os.makedirs(os.path.join(cache_root, LINKED), exist_ok=True)
+            write_json(_linked_file(path, cache_root), {**now, **have})
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def linked_changes(path, cache_root) -> str:
+    """The linked files of a scene that were edited since it was first read, with what they are now ("" = none): part
+    of the cache key, so an edited library is exported again although the scene file is the same."""
+    have = _linked(path, cache_root)
+    now = {p: v for p, v in stamps(have).items() if v != have[p]}
+    return json.dumps(now, sort_keys=True) if now else ""
+
+
+def scene_stamp(path, cache_root) -> list:
+    """What a loaded scene stands for: the scene file and its linked files as they are now (a serving Blender loads
+    the scene again when this changed)."""
+    st = os.stat(path)
+    return [st.st_size, st.st_mtime_ns, linked_changes(path, cache_root)]
+
+
 def cache_key(path: str, camera: str, width: int, height: int, frame: int, unit_scale: float = 1.0,
               view: dict | None = None, views: list | None = None, relight: dict | None = None,
-              projector: dict | None = None, surroundings: dict | None = None, live_camera: dict | None = None) -> str:
+              projector: dict | None = None, surroundings: dict | None = None, live_camera: dict | None = None, linked: str = "") -> str:
+    """linked: linked_changes() of the scene file."""
     st = os.stat(path)
     h = hashlib.sha1()
     for part in (os.path.abspath(path).lower(), st.st_size, st.st_mtime_ns, camera, width, height, frame,
@@ -160,6 +220,8 @@ def cache_key(path: str, camera: str, width: int, height: int, frame: int, unit_
         h.update(json.dumps(surroundings, sort_keys=True).encode("utf-8", "replace") + b"|")
         for s in _file_stamps(surroundings, []):
             h.update(s.encode("utf-8", "replace") + b"|")
+    if linked:                         # a linked file was edited since the scene was first read
+        h.update(linked.encode("utf-8", "replace") + b"|")
     return h.hexdigest()[:16]
 
 
@@ -187,15 +249,19 @@ def cache_folder(path, cache_root, camera="", width=0, height=0, frame=-1, unit_
     path = clean_path(path)
     cache_root = os.path.abspath(cache_root)      # Blender runs from its own working directory
     stem = re.sub(r"[^\w.\-]+", "_", os.path.splitext(os.path.basename(path))[0])[:40]
-    return os.path.join(cache_root, f"{stem}_{cache_key(path, camera, width, height, frame, unit_scale, view, views, relight, projector, surroundings, live_camera)}")
+    key = cache_key(path, camera, width, height, frame, unit_scale, view, views, relight, projector, surroundings, live_camera,
+                    linked=linked_changes(path, cache_root))
+    return os.path.join(cache_root, f"{stem}_{key}")
 
 
 def job_dict(path, out, camera="", width=0, height=0, frame=-1, unit_scale=1.0, view=None, views=None, relight=None,
-             projector=None, surroundings=None, live_camera=None):
-    """The job file blender_export.py reads (the worker keeps a loaded scene per file / camera / frame / scale)."""
+             projector=None, surroundings=None, live_camera=None, stamp=None):
+    """The job file blender_export.py reads (the worker keeps a loaded scene per file / camera / frame / scale).
+    stamp: scene_stamp()."""
     return {"file": clean_path(path), "out": out, "camera": camera, "width": int(width), "height": int(height),
             "frame": int(frame), "unit_scale": float(unit_scale), "view": view, "views": views, "relight": relight,
-            "projector": projector or None, "surroundings": surroundings or None, "live_camera": live_camera or None}
+            "projector": projector or None, "surroundings": surroundings or None, "live_camera": live_camera or None,
+            "stamp": stamp}
 
 
 def scene_opts(scene):
@@ -284,7 +350,9 @@ def export(path: str, cache_root: str, camera: str = "", width: int = 0, height:
     os.makedirs(stage, exist_ok=True)
     try:
         tail = _run_job(job_dict(path, stage, camera, width, height, frame, unit_scale, view, views, relight, projector,
-                                 surroundings, live_camera), stage, done, blender, timeout)
+                                 surroundings, live_camera, scene_stamp(path, os.path.abspath(cache_root))), stage, done,
+                        blender, timeout)
+        note_linked(path, os.path.abspath(cache_root), stage)
         if transient:
             return stage, False, tail
         if force:
@@ -295,15 +363,54 @@ def export(path: str, cache_root: str, camera: str = "", width: int = 0, height:
         raise
 
 
+class JobFailed(RuntimeError):
+    """Blender ran the job and reported an error: running the same job again ends the same way."""
+
+
+class WorkerEnded(RuntimeError):
+    """The open Blender is gone (closed, crashed): the job can run in a new one."""
+
+
+def _no_stop():
+    """Called again and again while Blender works; raises when the user pressed Stop. ComfyUI's check is put in here
+    by nodes_scene3d.py (this file knows nothing of ComfyUI)."""
+
+
+check_stop = _no_stop
+POLL_S = 0.25                                         # how often a waiting job looks for Stop
+
+
+def _too_long(timeout):
+    return TimeoutError(f"Blender did not finish within {timeout / 60:.0f} minutes and was stopped (what was rendered before "
+                        "is kept). Lower the samples or the render size, or check the scene in Blender.")
+
+
+def blender_cmd(exe, script, args, autoexec=False) -> list:
+    return [exe, "-b", "--factory-startup", *([] if autoexec else ["--disable-autoexec"]), "--python", script, "--", *args]
+
+
 def run_blender_script(exe, script, args, timeout, autoexec=False):
     """Blender in background mode, once: `script` with `args` after "--" -> subprocess.CompletedProcess (stdout and
     stderr as text). autoexec False: the file's own Python scripts never run. subprocess.TimeoutExpired when it takes
-    longer than `timeout` s. No window on Windows."""
-    cmd = [exe, "-b", "--factory-startup", *([] if autoexec else ["--disable-autoexec"]), "--python", script, "--",
-           *args]
+    longer than `timeout` s; that and Stop (check_stop) end Blender. No window on Windows."""
+    cmd = blender_cmd(exe, script, args, autoexec)
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, creationflags=flags)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                            creationflags=flags)
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            check_stop()
+            try:
+                out, err = proc.communicate(timeout=POLL_S)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if time.monotonic() > end:
+                    raise subprocess.TimeoutExpired(cmd, timeout) from None
+    except BaseException:
+        proc.kill()
+        proc.communicate()
+        raise
 
 
 def _run_job(job_d, out, done, blender, timeout):
@@ -316,10 +423,14 @@ def _run_job(job_d, out, done, blender, timeout):
             tail = _worker_run(exe, job, timeout)
             if is_done(out, done):
                 return tail
-        except Exception as e:  # noqa: BLE001  (a dead or stuck worker: the one-off process below)
-            _worker_stop(exe)
+        except TimeoutError:                          # (an OSError too) the same job would take as long again
+            raise
+        except (WorkerEnded, OSError) as e:           # only when Blender itself went away: the one-off process below
             print(f"[KUBA scene3d] Blender worker failed ({e}); running Blender once for this job")
-    res = run_blender_script(exe, SCRIPT, [job], timeout)
+    try:
+        res = run_blender_script(exe, SCRIPT, [job], timeout)
+    except subprocess.TimeoutExpired:
+        raise _too_long(timeout) from None
     tail = "\n".join((res.stdout or "").splitlines()[-40:])
     if res.returncode != 0 or not is_done(out, done):
         err = [ln for ln in (res.stdout or "").splitlines() + (res.stderr or "").splitlines()
@@ -385,6 +496,7 @@ def write_json(path, obj):
 # --------------------------------------------------------------------------------------------------------------
 # size cap: least recently used entries go first
 # --------------------------------------------------------------------------------------------------------------
+LINKED = "linked"                                 # notes on the files scenes link to: small, never cleaned up
 STORES = ("relight_frames", "walk", "emit", "projector", "warm", "pieces")   # folders whose children are entries
 
 
@@ -428,6 +540,8 @@ def entries(root):
     if not os.path.isdir(root):
         return out
     for e in os.scandir(root):
+        if e.name == LINKED:
+            continue
         if e.name in STORES and e.is_dir():
             for c in os.scandir(e.path):
                 if c.name.endswith(".json") and os.path.isfile(c.path[:-5] + ".png"):
@@ -439,10 +553,68 @@ def entries(root):
     return out
 
 
+class Hold:
+    """
+    Cache files a running job still needs: purge() leaves them alone for as long as this object lives (the job, or
+    the readers it handed out, keep it). beat() also marks them as used every BEAT_S, so that another ComfyUI with the
+    same cache folder leaves them alone too.
+    """
+    BEAT_S = 1200.0
+
+    def __init__(self):
+        self.paths, self.last = {}, time.time()       # normalised path -> path
+        with _HOLD_LOCK:
+            _HOLDS.add(self)
+
+    def add(self, *paths):
+        with _HOLD_LOCK:
+            self.paths.update((_norm(p), p) for p in paths)
+
+    def beat(self):
+        if time.time() - self.last < self.BEAT_S:
+            return
+        self.last = time.time()
+        with _HOLD_LOCK:
+            files = list(self.paths.values())
+        for p in files:
+            touch(p)
+
+
+_HOLDS, _HOLD_LOCK = weakref.WeakSet(), threading.RLock()
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p))
+
+
+def beat():
+    """Every running job's files are marked as used (see Hold)."""
+    with _HOLD_LOCK:
+        holds = list(_HOLDS)
+    for h in holds:
+        h.beat()
+
+
+def held(path) -> bool:
+    """A running job still needs this file."""
+    with _HOLD_LOCK:
+        return any(_norm(path) in h.paths for h in list(_HOLDS))
+
+
+def files_of(obj) -> list:
+    """Every existing file a job part names (glow faces, projector picture, moved pieces ...)."""
+    if isinstance(obj, dict):
+        obj = list(obj.values())
+    if isinstance(obj, (list, tuple)):
+        return [p for v in obj for p in files_of(v)]
+    return [obj] if isinstance(obj, str) and ("/" in obj or "\\" in obj) and os.path.isfile(obj) else []
+
+
 def purge(root, cap_bytes, min_age_s=7200.0, stale_stage_s=6 * 3600.0, now=None):
     """
     Remove the least recently used entries until the cache is under cap_bytes. Entries used in the last
-    min_age_s stay (another queue or ComfyUI may be reading them). Staging leftovers of crashed runs go after
+    min_age_s stay (another queue or ComfyUI may be reading them), and so does what a running job here still needs
+    (Hold), however old it is. Staging leftovers of crashed runs go after
     stale_stage_s. -> (entries removed, bytes freed, bytes left).
     """
     now = time.time() if now is None else now
@@ -453,6 +625,8 @@ def purge(root, cap_bytes, min_age_s=7200.0, stale_stage_s=6 * 3600.0, now=None)
         stage = STAGE in os.path.basename(p)
         if not stage and total <= cap_bytes:
             continue                              # under the cap: only staging leftovers still go
+        if held(p):
+            continue
         if now - t < (stale_stage_s if stage else min_age_s):
             continue
         if os.path.isdir(p):
@@ -475,7 +649,6 @@ _PURGE = {}                                       # cache root -> time of its la
 
 def maybe_purge(root, cap_bytes, every_s=600.0):
     """purge() in a background thread, at most once per every_s (after renders and at start)."""
-    import threading
     now = time.time()
     if now - _PURGE.get(root, 0.0) < every_s or cap_bytes <= 0:
         return None
@@ -500,10 +673,9 @@ def maybe_purge(root, cap_bytes, every_s=600.0):
 # the same scene also skip the file load
 # --------------------------------------------------------------------------------------------------------------
 import queue as _queue
-import threading as _threading
 
 _WORKERS = {}
-_WORKER_LOCK = _threading.Lock()
+_WORKER_LOCK = threading.Lock()
 
 
 def worker_enabled():
@@ -518,12 +690,11 @@ def worker_idle_s():
 class _Worker:
     def __init__(self, exe):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        self.proc = subprocess.Popen([exe, "-b", "--factory-startup", "--disable-autoexec", "--python", SCRIPT, "--", "--serve",
-                                      "--idle", str(worker_idle_s())],
+        self.proc = subprocess.Popen(blender_cmd(exe, SCRIPT, ["--serve", "--idle", str(worker_idle_s())]),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=flags)
         self.lines = _queue.Queue()
-        _threading.Thread(target=self._pump, daemon=True).start()
+        threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
         for line in self.proc.stdout:
@@ -534,32 +705,64 @@ class _Worker:
         return self.proc.poll() is None
 
     def run(self, job_path, timeout):
-        self.proc.stdin.write(job_path + "\n")
-        self.proc.stdin.flush()
-        tail, end = [], time.time() + timeout
+        """Hands the job over under an id of its own and waits for the answer with that id: a late answer to a job
+        that was given up is never taken for this one's."""
+        jid = uuid.uuid4().hex[:12]
+        try:
+            self.proc.stdin.write(f"{jid}\t{job_path}\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError) as e:
+            raise WorkerEnded(f"Blender worker ended: {e}") from e
+        tail, end = [], time.monotonic() + timeout
         while True:
-            line = self.lines.get(timeout=max(0.1, end - time.time()))
+            check_stop()
+            try:
+                line = self.lines.get(timeout=POLL_S)
+            except _queue.Empty:
+                if time.monotonic() > end:
+                    raise _too_long(timeout) from None
+                continue
             if line is None:
-                raise RuntimeError("Blender worker ended: " + " | ".join(tail[-5:]))
+                raise WorkerEnded("Blender worker ended: " + " | ".join(tail[-5:]))
             tail = (tail + [line])[-40:]
-            if line.startswith("KUBA_DONE"):
+            if line.startswith(f"KUBA_DONE {jid}"):
                 return "\n".join(tail)
-            if line.startswith("KUBA_FAIL"):
-                raise RuntimeError(line[9:].strip())
+            if line.startswith(f"KUBA_FAIL {jid}"):
+                raise JobFailed("Blender export failed: " + line[len(f"KUBA_FAIL {jid}"):].strip())
+            if time.monotonic() > end:                    # (a Blender that keeps printing)
+                raise _too_long(timeout)
 
 
-def _worker_run(exe, job_path, timeout):
-    with _WORKER_LOCK:                                    # one job at a time per Blender
+def _worker_run(exe, job_path, timeout, keep=False):
+    """One job on the open Blender (started when there is none). A job that is stopped, takes too long or ends Blender
+    closes it, so that nothing goes on rendering; an error in the job itself (JobFailed) does not. keep: a job that
+    takes too long leaves it open (the pre-start: Blender is still loading the scene the next job needs)."""
+    while not _WORKER_LOCK.acquire(timeout=POLL_S):       # one job at a time per Blender
+        check_stop()
+    try:
         w = _WORKERS.get(exe)
         if w is None or not w.alive():
             w = _WORKERS[exe] = _Worker(exe)
-        return w.run(job_path, timeout)
+        try:
+            return w.run(job_path, timeout)
+        except JobFailed:
+            raise
+        except BaseException as e:
+            if not (keep and isinstance(e, TimeoutError)):
+                _worker_stop(exe)
+            raise
+    finally:
+        _WORKER_LOCK.release()
 
 
 def _worker_stop(exe):
     w = _WORKERS.pop(exe, None)
     if w is not None and w.alive():
         w.proc.kill()
+        try:
+            w.proc.wait(timeout=10)                       # its files and its graphics memory are free after this
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def worker_prestart(job_d, folder, blender="", timeout=300):
@@ -578,10 +781,10 @@ def worker_prestart(job_d, folder, blender="", timeout=300):
             job = os.path.join(folder, f"warm_{os.getpid()}.json")
             with open(job, "w", encoding="utf-8") as f:
                 json.dump(dict(job_d, out=folder), f)
-            _worker_run(exe, job, timeout)
+            _worker_run(exe, job, timeout, keep=True)
         except Exception as e:  # noqa: BLE001  (the real job reports problems)
             print(f"[KUBA scene3d] Blender pre-start skipped: {e}")
 
-    t = _threading.Thread(target=run, daemon=True)
+    t = threading.Thread(target=run, daemon=True)
     t.start()
     return t

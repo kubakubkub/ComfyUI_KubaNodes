@@ -87,6 +87,18 @@ def cache_cap_bytes():
         return 20 * 2 ** 30
 
 
+def _check_stop():
+    """ComfyUI's Stop, for the running workflow only: a preview asked for by a window (another thread) neither ends with
+    it nor swallows it."""
+    import comfy.model_management
+    from comfy_execution.utils import get_executing_context
+    if get_executing_context() is not None:
+        comfy.model_management.throw_exception_if_processing_interrupted()
+
+
+bridge.check_stop = _check_stop                          # asked while Blender works and between its jobs
+
+
 def _after_render():
     bridge.maybe_purge(cache_root(), cache_cap_bytes())
 
@@ -1306,7 +1318,11 @@ def _render_size(info, size, scale):
 
 
 def _read_relit(path, W, H, rw, rh, background):
-    img = imio.imread(path, cv2.IMREAD_UNCHANGED)
+    img = imio.imread(path, cv2.IMREAD_UNCHANGED) if os.path.isfile(path) else None
+    if img is None:
+        raise FileNotFoundError(f"a finished light render is no longer in the cache: {path}. Another ComfyUI with the same "
+                                "cache folder, or a cleared cache, removed it. Queue again: only what is missing is rendered. "
+                                "If it happens again, raise  cache_gb = ...  in kubakub.ini [settings].")
     img = cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA).astype(np.float32) / (65535.0 if img.dtype == np.uint16 else 255.0)
     if (rw, rh) != (W, H):
         img = cv2.resize(img, (W, H), interpolation=cv2.INTER_CUBIC if rw < W else cv2.INTER_AREA)
@@ -1336,40 +1352,63 @@ def relight_frame_key(scene, rw, rh, samples, part):
     return bridge.cache_key(bridge.clean_path(scene["file"]), scene.get("camera", ""), int(rw), int(rh),
                             int(scene.get("frame", -1)), float(scene.get("unit_scale", 1.0)),
                             relight={"samples": int(samples), "denoise": True, **part}, projector=scene.get("projector"),
-                            surroundings=scene.get("surroundings"))
+                            surroundings=scene.get("surroundings"), live_camera=scene.get("live_camera"),
+                            linked=bridge.linked_changes(bridge.clean_path(scene["file"]), cache_root()))
 
 
-def relight_frames(scene, parts, rw, rh, samples, timeout=900):
+CHUNK = 50                       # light renders per Blender job: each finished job is kept, Stop and errors lose one at most
+
+
+def chunk_timeout(n, rw, rh, samples):
+    """Seconds a Blender job of n light renders may take: generous (a CPU render too), but a stuck Blender ends."""
+    return int(max(900, n * max(10, int(samples)) * 2 * max(1.0, rw * rh / 2e6)))
+
+
+def relight_frames(scene, parts, rw, rh, samples, timeout=None, hold=None):
     """
     Rig parts (from _rig_job, no 'name') -> ([(png path, metadata)] per part, indices rendered now, report of the
     render). Every render is kept in <cache>/relight_frames under its content key, so a timeline edit renders only
-    the frames whose rig or inputs changed; the missing ones go to Blender in one job (the scene loads once).
+    the frames whose rig or inputs changed; the missing ones go to Blender in jobs of CHUNK (an open Blender loads the
+    scene once), each kept as soon as it is done. timeout: seconds per job (None = chunk_timeout()).
+    hold: a bridge.Hold the caller keeps while it reads the frames: the cache clean-up leaves them alone.
     The director can call this per frame too: relight_frames(scene, [part], rw, rh, samples)[0][0].
     """
     root = cache_root()
     store = os.path.join(root, "relight_frames")
     keys = [relight_frame_key(scene, rw, rh, samples, p) for p in parts]
+    hold = bridge.Hold() if hold is None else hold
+    hold.add(*(os.path.join(store, k + ".png") for k in keys), *bridge.files_of(parts))
     got = [bridge.store_get(store, k) for k in keys]
     missing = [j for j, g in enumerate(got) if g is None]
     rj = None
-    if missing:
+    for c0 in range(0, len(missing), CHUNK):
+        bridge.check_stop()
+        bridge.beat()
+        chunk = missing[c0:c0 + CHUNK]
         job = {"samples": int(samples), "denoise": True,
-               "frames": [dict(parts[j], name=f"relit_{n:04d}.png") for n, j in enumerate(missing)]}
+               "frames": [dict(parts[j], name=f"relit_{n:04d}.png") for n, j in enumerate(chunk)]}
         folder, _, _ = bridge.export(scene["file"], root, width=rw, height=rh, blender=scene.get("blender", ""),
-                                     relight=job, timeout=timeout, transient=True, projector=scene.get("projector"),
+                                     relight=job, timeout=timeout or chunk_timeout(len(chunk), rw, rh, samples),
+                                     transient=True, projector=scene.get("projector"),
                                      **bridge.scene_opts(scene))
         try:
             with open(os.path.join(folder, "relight.json"), encoding="utf-8") as f:
-                rj = json.load(f)
-            per = rj["seconds"].get("per_frame") or []
-            lits = rj.get("emissive_per_frame") or []
-            for n, j in enumerate(missing):
-                meta = {"device": rj.get("device"), "env": rj.get("env", ""), "notes": rj.get("notes", []),
-                        "emissive_faces": lits[n] if n < len(lits) else rj.get("emissive_faces", 0),
+                one = json.load(f)
+            per = one["seconds"].get("per_frame") or []
+            lits = one.get("emissive_per_frame") or []
+            for n, j in enumerate(chunk):
+                meta = {"device": one.get("device"), "env": one.get("env", ""), "notes": one.get("notes", []),
+                        "emissive_faces": lits[n] if n < len(lits) else one.get("emissive_faces", 0),
                         "render_s": per[n] if n < len(per) else 0.0, "size": [int(rw), int(rh)]}
                 got[j] = (bridge.store_put(store, keys[j], os.path.join(folder, f"relit_{n:04d}.png"), meta), meta)
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+        if rj is None:
+            rj = one
+        else:                                                 # the jobs together, as one report
+            for k in ("per_frame", "render", "prepare"):
+                if k in one["seconds"]:
+                    rj["seconds"][k] = rj["seconds"].get(k, type(one["seconds"][k])()) + one["seconds"][k]
         _after_render()
     return got, missing, rj
 
@@ -1400,7 +1439,8 @@ def relight_scene(scene, rig, emission=(), size=None, scale=None, samples=None, 
         rw, rh = max(16, round(W * k)), max(16, round(H * k))
     else:
         W, H, rw, rh = _render_size(info, size, k)
-    got, missing, _ = relight_frames(scene, [part], rw, rh, samples)
+    hold = bridge.Hold()
+    got, missing, _ = relight_frames(scene, [part], rw, rh, samples, hold=hold)
     fp, meta = got[0]
     cached = not missing
     rgb, alpha = _read_relit(fp, W, H, rw, rh, part["background"])
@@ -1416,9 +1456,10 @@ def relight_scene(scene, rig, emission=(), size=None, scale=None, samples=None, 
 
 def relight_sequence(scene, frames, size=None, scale=None, samples=None):
     """
-    frames: [(rig, emission, projector)] per output frame -> ([reader() -> (rgb, alpha)] per frame, report). Frames with the
+    frames: (rig, emission, projector) per output frame, a list or a generator (each is written out as a job part before
+    the next one is asked for) -> ([reader() -> (rgb, alpha)] per frame, report). Frames with the
     same Blender job are rendered once; frames rendered before (any earlier sequence or still at this size) come from
-    the frame store; the rest in one Blender session (the scene loads once). scale None = the first rig's
+    the frame store; the rest in Blender, chunk by chunk (relight_frames). scale None = the first rig's
     resolution_scale (smaller light renders, scaled up), a number overrides it.
     """
     t0 = time.perf_counter()
@@ -1426,22 +1467,24 @@ def relight_sequence(scene, frames, size=None, scale=None, samples=None):
     info = s["info"]
     root = cache_root()
     notes, parts, index = [], [], []
-    seen = {}
+    seen, first, hold = {}, None, bridge.Hold()
     for rig, emission, projector in frames:
+        first = rig if first is None else first
         part = _rig_job(s, fr, rig, emission, projector, root, notes)[0]
         key = json.dumps(part, sort_keys=True)
         if key not in seen:
             seen[key] = len(parts)
             parts.append(part)
+            hold.add(*bridge.files_of(part))
         index.append(seen[key])
-    first = frames[0][0]
     samples = int(samples or first.get("samples", 64))
     W, H, rw, rh = _render_size(info, size, float(scale if scale is not None else first.get("resolution_scale", 1.0)))
-    got, missing, rj = relight_frames(scene, parts, rw, rh, samples, timeout=6 * 3600)
+    got, missing, rj = relight_frames(scene, parts, rw, rh, samples, hold=hold)
     import functools
 
     @functools.lru_cache(maxsize=8)                       # frames load when used (long sequences stay out of RAM);
     def reader(j):                                        # thread safe for the parallel compositing
+        hold.beat()                                       # (and the readers keep their files out of the clean-up)
         return _read_relit(got[j][0], W, H, rw, rh, parts[j]["background"])
 
     distinct = [(lambda j=j: reader(j)) for j in range(len(parts))]
@@ -1452,7 +1495,7 @@ def relight_sequence(scene, frames, size=None, scale=None, samples=None):
         per = rj["seconds"].get("per_frame") or [0]
         timing = (f"{rj['seconds']['render']:.1f} s ({sum(per) / max(1, len(per)):.1f} s / render)"
                   + (f", {len(parts) - len(missing)} from the cache" if len(missing) < len(parts) else ""))
-    report = (f"{len(frames)} frames, {len(parts)} distinct light render(s) at {rw}x{rh}, {samples} samples on {device}, "
+    report = (f"{len(index)} frames, {len(parts)} distinct light render(s) at {rw}x{rh}, {samples} samples on {device}, "
               + timing + f", total {time.perf_counter() - t0:.1f} s" + ("; " + "; ".join(dict.fromkeys(notes)) if notes else ""))
     log.info("[KUBA scene3d] relight sequence: %s", report)
     return [distinct[i] for i in index], report
@@ -1466,9 +1509,9 @@ def prestart_relight(scene):
     try:
         with open(os.path.join(scene["folder"], "scene.json"), encoding="utf-8") as f:
             info = json.load(f)
-        job = bridge.job_dict(scene["file"], "", scene.get("camera", ""), info["width"], info["height"],
-                              scene.get("frame", -1), scene.get("unit_scale", 1.0), relight={"warm": True},
-                              projector=scene.get("projector"), surroundings=scene.get("surroundings"))
+        job = bridge.job_dict(scene["file"], "", width=info["width"], height=info["height"], relight={"warm": True},
+                              projector=scene.get("projector"), **bridge.scene_opts(scene),      # the relight's own scene
+                              stamp=bridge.scene_stamp(bridge.clean_path(scene["file"]), os.path.abspath(cache_root())))
         return bridge.worker_prestart(job, os.path.join(cache_root(), "warm"), blender=scene.get("blender", ""))
     except Exception as e:  # noqa: BLE001
         log.info("[KUBA scene3d] Blender pre-start skipped: %s", e)
