@@ -393,7 +393,8 @@ turned, so it lands anywhere when you open it in Blender or Houdini. **kubakub a
 scales it onto the real model of the building (the template), so it is where your projector and camera expect it.
 
 - **model** / **model_file**: the generated model, from an image-to-3D node or as a file (.glb, .gltf, .obj, .ply,
-  .stl; a file keeps its materials and textures).
+  .stl; a file keeps its materials and textures). The material and texture files a model names are read only from its
+  own folder and the folders below it; the report names what was not found there.
 - **template** / **template_file**: the real model, at the place and size your scene uses. From Blender or Houdini
   export it as .glb.
 - **fit**: *the facade front* is for a model made from a picture of a facade. Image to 3D does not give a
