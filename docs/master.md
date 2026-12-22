@@ -75,6 +75,15 @@ same workflow makes (an LTX clip saved by Save Video): connect that Save Video's
 appears for the next one), so the show is drawn after the clip is written and the first run already has it. Upper tracks are drawn over
 lower ones, at their opacity, x / y, size and fit; hidden tracks are not drawn, muted ones not heard.
 
-Outputs: **frames**, **fps**, **audio**, **frame_count** and **report**. For a file, connect frames, fps and audio
-to **kubakub export video / frames**. Memory: frames x width x height x 12 bytes, so 1 minute at 25 fps and full HD
-is about 37 GB at scale 1 and 9 GB at 0.5; keep scale low for drafts.
+**A file: export.** Choose a format in **export** (PNG sequence 8 / 16 bit, ProRes 4444 / 422 HQ, H.264, H.265, or a small
+preview; the same list as the director's) and set **scale** to 1. The show is composed and written block by block, its
+directors rendered as the show gets to them, so a show of any length fits. It goes into
+output/kubakub_director/<export_name>_<time>/, with its sound, and needs nothing connected behind the node. The
+**frames** output is then a few small pictures of the show.
+
+Outputs: **frames**, **fps**, **audio**, **frame_count** and **report**. Without an export every frame goes out, for
+nodes that work on them (or **kubakub export video / frames**). Memory: frames x width x height x 12 bytes, so 1 minute at
+25 fps and full HD is about 37 GB at scale 1 and 9 GB at 0.5. When it cannot fit the node says so before it renders;
+when only the directors' frames do not fit beside the show, they are rendered as the show gets to them.
+
+A clip or picture that is saved again under its name renders the show again on the next run.

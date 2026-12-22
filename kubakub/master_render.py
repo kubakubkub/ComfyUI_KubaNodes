@@ -27,6 +27,7 @@ from .keyframes import resample
 from .project import whole_fps
 
 SR = 44100
+BLOCK_BYTES = 2 << 30               # an export composes this much of the show at a time
 CHUNK_BYTES = 512 << 20             # decoded frames of one clip held at a time (memory)
 ANIM = ("opacity", "x", "y", "scale")
 
@@ -156,32 +157,57 @@ def _add_sound(sound, path, seg, sr, name, notes):
     _mix_into(sound, clip[:, :a1 - a0], a0)
 
 
-def render(doc, scale, resolve, director, sr=SR):
+def show_size(doc, scale):
+    """The frames the show has -> (count, w, h, fps)."""
+    fps = whole_fps(doc.get("fps", 25))
+    w, h = out_size(int(doc.get("width", 1920) or 1920), int(doc.get("height", 1080) or 1080), scale)
+    return frame_count(max(1.0 / fps, float(doc.get("duration", 10) or 10)), fps), w, h, fps
+
+
+def director_uses(doc):
+    """[node id] of the directors that are seen or heard, one entry per piece, in the order render() asks for them."""
+    return [str(it.get("node")) for tr in reversed([t for t in doc.get("tracks", []) if isinstance(t, dict)]) if not (tr.get("hidden") and tr.get("muted"))
+            for it in sorted((i for i in tr.get("items", []) if isinstance(i, dict)), key=lambda i: float(i.get("start", 0) or 0))
+            if it.get("type") == "director"]
+
+
+def _span(frames, a, b):
+    """Frames a..b-1 of a director: of its array, or rendered now (an object with span, one block after another)."""
+    return frames.span(a, b) if hasattr(frames, "span") else frames[a:b]
+
+
+def render(doc, scale, resolve, director, sr=SR, writer=None):
     """
     The show -> (frames float32 [N, h, w, 3], sound float32 [2, S], fps, report lines).
+    writer(w, h, fps, sound) -> write(frame): the frames go there one after the other, composed in blocks (each piece
+    draws its part of the block), and never all sit in memory; frames is then None.
     resolve(source) -> file path or None ('file:<input/>' / 'output:<output/>').
     director(node_id, w, h) -> (frames [n, h', w', 3] float, fps, sound dict or None) or None when that director is not
-    connected to the render node.
+    connected to the render node. frames: an array, or an object with .shape and .span(a, b) that renders them.
     """
     doc = doc if isinstance(doc, dict) else {}
-    fps = whole_fps(doc.get("fps", 25))
-    dur = max(1.0 / fps, float(doc.get("duration", 10) or 10))
+    N, ow, oh, fps = show_size(doc, scale)
     W, H = int(doc.get("width", 1920) or 1920), int(doc.get("height", 1080) or 1080)
-    ow, oh = out_size(W, H, scale)
     k = ow / W
-    N = frame_count(dur, fps)
     S = int(round(N / fps * sr))
-    frames = np.zeros((N, oh, ow, 3), np.float32)
+    frames = None if writer is not None else np.zeros((N, oh, ow, 3), np.float32)
+    draws = []                                                    # an export: draw(canvas, a, b) of every piece, bottom first
     sound = np.zeros((2, S), np.float32)
     media = {m.get("id"): m for m in doc.get("media", []) if isinstance(m, dict)}
     notes, counts = [], {"clips": 0, "directors": 0, "pictures": 0, "sounds": 0}
     missing_dirs = set()
 
-    def put(f, img, it, sw, sh):                                  # img (of a sw x sh source) into frame f, placed as the item is then
+    def add(draw):                                                # draw(canvas, a, b): a piece's part of the frames a..b-1
+        if writer is None:
+            draw(frames, 0, N)
+        else:
+            draws.append(draw)
+
+    def put(canvas, f, img, it, sw, sh):                          # img (of a sw x sh source) into frame f, placed as the item is then
         p = props_at(it, f / fps)
         x, y, w, h = layout_rect(p, sw, sh, W, H)
         o = p.get("opacity")
-        paste(frames[f], img, (x * k, y * k, w * k, h * k), 1.0 if o is None else min(1.0, float(o)))
+        paste(canvas, img, (x * k, y * k, w * k, h * k), 1.0 if o is None else min(1.0, float(o)))
 
     tracks = [t for t in doc.get("tracks", []) if isinstance(t, dict)]
     for tr in reversed(tracks):                                   # the bottom track first
@@ -204,9 +230,14 @@ def render(doc, scale, resolve, director, sr=SR):
                 length = length if length > 0 else max(1.0 / fps, natural - tin)
                 counts["directors"] += 1
                 if seen:
-                    for f in _frames(start, length, fps, N):
-                        idx = min(n - 1, max(0, int(math.floor((tin + f / fps - start) * dfps + 1e-6))))
-                        put(f, np.asarray(dfr[idx], np.float32), it, dfr.shape[2], dfr.shape[1])
+                    def draw(canvas, a, b, dfr=dfr, it=it, n=n, dfps=dfps, tin=tin, start=start, todo=_frames(start, length, fps, N)):
+                        want = [(f, min(n - 1, max(0, int(math.floor((tin + f / fps - start) * dfps + 1e-6))))) for f in todo if a <= f < b]
+                        for c in range(0, len(want), 16):
+                            part = want[c:c + 16]
+                            got = _span(dfr, part[0][1], part[-1][1] + 1)
+                            for f, idx in part:
+                                put(canvas[f - a], f, np.asarray(got[idx - part[0][1]], np.float32), it, dfr.shape[2], dfr.shape[1])
+                    add(draw)
                 if heard and dsound is not None:
                     wave = np.asarray(dsound["waveform"])[0].astype(np.float32)
                     if wave.shape[0] == 1:
@@ -235,11 +266,15 @@ def render(doc, scale, resolve, director, sr=SR):
                             want.append((f, md.frame_pick(r[1], src_fps, src_frames)[0][0]))
                     size, ch = _shown_size(it, info["w"], info["h"], W, H, k), 4 if info.get("alpha") else 3
                     step = max(1, CHUNK_BYTES // (size[0] * size[1] * 8))
-                    for c in range(0, len(want), step):
-                        part = want[c:c + step]
-                        dec = md.decode(path, sorted({s for _, s in part}), size=size, info=info)
-                        for f, s in part:
-                            put(f, _float_rgba(dec[s][..., :ch]), it, info["w"], info["h"])
+
+                    def draw(canvas, a, b, want=want, path=path, info=info, size=size, ch=ch, step=step, it=it):
+                        want = [q for q in want if a <= q[0] < b]
+                        for c in range(0, len(want), step):
+                            part = want[c:c + step]
+                            dec = md.decode(path, sorted({s for _, s in part}), size=size, info=info)
+                            for f, s in part:
+                                put(canvas[f - a], f, _float_rgba(dec[s][..., :ch]), it, info["w"], info["h"])
+                    add(draw)
                 if heard and not it.get("muted") and info.get("audio"):
                     _add_sound(sound, path, seg[0], sr, name, notes)
             elif kind == "audio":
@@ -248,21 +283,40 @@ def render(doc, scale, resolve, director, sr=SR):
                     seg = md.segments({"segments": [it]}, float((m.get("info") or {}).get("duration") or 0))[0]
                     _add_sound(sound, path, seg, sr, name, notes)
             else:
-                pic = _read_picture(path)
-                if pic is None:
-                    notes.append(f"cannot read {name}")
-                    continue
                 counts["pictures"] += 1
-                if seen:
-                    sw, sh = pic.shape[1], pic.shape[0]
-                    size = _shown_size(it, sw, sh, W, H, k)
-                    if size != (sw, sh):
-                        pic = cv2.resize(pic, size, interpolation=cv2.INTER_AREA)
-                    for f in _frames(start, max(0.0, length), fps, N):
-                        put(f, pic, it, sw, sh)
 
-    np.clip(frames, 0.0, 1.0, out=frames)
+                def draw(canvas, a, b, path=path, name=name, it=it, todo=_frames(start, max(0.0, length), fps, N) if seen else (), held=[None]):  # noqa: B006
+                    want = [f for f in todo if a <= f < b]
+                    if (want or writer is None) and held[0] is None:      # an export opens it when it is first seen
+                        pic = _read_picture(path)
+                        if pic is None:
+                            if f"cannot read {name}" not in notes:
+                                notes.append(f"cannot read {name}")
+                                counts["pictures"] -= 1
+                            return
+                        sh, sw = pic.shape[:2]
+                        size = _shown_size(it, sw, sh, W, H, k)
+                        held[0] = (cv2.resize(pic, size, interpolation=cv2.INTER_AREA) if size != (sw, sh) else pic, sw, sh)
+                    for f in want:
+                        put(canvas[f - a], f, held[0][0], it, *held[0][1:])
+                    if not todo or b > todo[-1]:                          # not needed any more
+                        held[0] = None
+                add(draw)
+
     np.clip(sound, -1.0, 1.0, out=sound)
+    if writer is None:
+        np.clip(frames, 0.0, 1.0, out=frames)
+    else:
+        write, step = writer(ow, oh, fps, sound), int(min(N, max(1, BLOCK_BYTES // (ow * oh * 12))))
+        block = np.empty((step, oh, ow, 3), np.float32)
+        for a in range(0, N, step):
+            b = min(N, a + step)
+            block[:] = 0.0
+            for draw in draws:
+                draw(block, a, b)
+            np.clip(block, 0.0, 1.0, out=block)
+            for f in range(b - a):
+                write(block[f])
     if missing_dirs:
         notes.append("not connected to this node, left out: director node " + ", ".join(sorted(missing_dirs))
                      + " (connect its 'director' output)")
