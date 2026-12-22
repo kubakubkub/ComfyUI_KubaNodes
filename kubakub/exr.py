@@ -31,6 +31,8 @@ LINES_PER_BLOCK = {"none": 1, "rle": 1, "zips": 1, "zip": 16, "piz": 32, "pxr24"
                    "dwaa": 32, "dwab": 256}
 PIXEL = {0: (np.uint32, 4), 1: (np.float16, 2), 2: (np.float32, 4)}
 OWN = {"none", "rle", "zips", "zip"}
+MAX_PIXELS = 1 << 29               # 32768 x 16384; a header can claim any size
+MAX_PACKING = 1100                 # deflate packs at most about 1030 : 1, so a file cannot hold more than this per byte
 
 
 class Unsupported(Exception):
@@ -79,6 +81,8 @@ def _attr_value(typ, raw):
         out, i = [], 0
         while i + 4 <= len(raw):
             n = struct.unpack_from("<i", raw, i)[0]
+            if n < 0 or i + 4 + n > len(raw):
+                raise ValueError("broken OpenEXR header (a text list)")
             out.append(raw[i + 4:i + 4 + n].decode("utf-8", "replace"))
             i += 4 + n
         return out
@@ -100,6 +104,8 @@ def read_header(buf):
         typ, i = _cstr(buf, i)
         size = struct.unpack_from("<i", buf, i)[0]
         i += 4
+        if size < 0 or i + size > len(buf):
+            raise ValueError("broken OpenEXR header")
         attrs[name] = _attr_value(typ, bytes(buf[i:i + size]))
         i += size
     return attrs, bool(flags & 0x200), i + 1
@@ -211,7 +217,10 @@ def _decode(data, comp, expect):
     if len(data) == expect or comp == "none":
         return data
     if comp in ("zip", "zips"):
-        return _undo_zip(zlib.decompress(data))
+        raw = zlib.decompressobj().decompress(data, expect + 1)        # never more than the block may hold
+        if len(raw) != expect:
+            raise ValueError("broken EXR: a block does not hold the pixels it should")
+        return _undo_zip(raw)
     if comp == "rle":
         return _undo_zip(_rle(data, expect))
     raise Unsupported(f"{comp} compression")
@@ -260,6 +269,8 @@ def _read_own(path, only=None):
             raise Unsupported("deep EXR part")
         tiled = "tiles" in attrs
         n = attrs.get("chunkCount") or _chunk_count(attrs, tiled)
+        if n < 0:
+            raise ValueError("broken EXR: a negative number of blocks")
         offs = np.frombuffer(buf, "<u8", n, pos)
         pos += 8 * n
         comps.append(_read_part(buf, attrs, tiled, offs, 4, names[pi], only, out))
@@ -268,14 +279,19 @@ def _read_own(path, only=None):
 
 
 def _size(attrs):
-    x0, y0, x1, y1 = attrs["dataWindow"]
-    return x1 - x0 + 1, y1 - y0 + 1
+    x0, y0, x1, y1 = attrs.get("dataWindow") or (0, 0, -1, -1)
+    W, H = x1 - x0 + 1, y1 - y0 + 1
+    if W < 1 or H < 1 or W * H > MAX_PIXELS:
+        raise ValueError(f"the EXR's header gives a size of {W} x {H}: the file is broken, or too big to read here")
+    return W, H
 
 
 def _chunk_count(attrs, tiled):
     W, H = _size(attrs)
     if tiled:
         tx, ty = attrs["tiles"]["x"], attrs["tiles"]["y"]
+        if tx < 1 or ty < 1:
+            raise ValueError("broken EXR: tiles without a size")
         return ((W + tx - 1) // tx) * ((H + ty - 1) // ty)
     lpb = LINES_PER_BLOCK.get(COMPRESSIONS[attrs.get("compression", 0)], 1)
     return (H + lpb - 1) // lpb
@@ -295,9 +311,12 @@ def _read_part(buf, attrs, tiled, offsets, skip, names, only, out):
     keep = {c[0]: names[c[0]] for c in chans if only is None or names[c[0]] in only}
     if not keep:
         return comp                                                    # nothing wanted from this part
+    px_bytes = sum(PIXEL[c[1]][1] for c in chans)
+    if W * H * px_bytes > MAX_PACKING * len(buf):
+        raise ValueError(f"broken EXR: {W} x {H} with {len(chans)} channels does not fit into a file of {len(buf)} bytes")
+    offsets = offsets[:_chunk_count(attrs, tiled)]
     for raw_name, name in keep.items():
         out[name] = np.zeros((H, W), PIXEL[next(c[1] for c in chans if c[0] == raw_name)][0])
-    px_bytes = sum(PIXEL[c[1]][1] for c in chans)
     view = {r: out[n] for r, n in keep.items()}
     if not tiled:
         lpb = LINES_PER_BLOCK[comp]
@@ -305,6 +324,8 @@ def _read_part(buf, attrs, tiled, offsets, skip, names, only, out):
             o = int(off) + skip
             yy, size = struct.unpack_from("<ii", buf, o)
             r0 = yy - y0
+            if not 0 <= r0 < H:
+                raise ValueError("broken EXR: a block outside the picture")
             rows = min(lpb, H - r0)
             raw = _decode(buf[o + 8:o + 8 + size], comp, rows * W * px_bytes)
             _scatter(raw, chans, view, r0, rows, 0, W)
@@ -317,6 +338,8 @@ def _read_part(buf, attrs, tiled, offsets, skip, names, only, out):
             o = int(off) + skip
             ix, iy, _lx, _ly, size = struct.unpack_from("<5i", buf, o)
             c0, r0 = ix * tx, iy * ty
+            if not (0 <= r0 < H and 0 <= c0 < W):
+                raise ValueError("broken EXR: a tile outside the picture")
             cols, rows = min(tx, W - c0), min(ty, H - r0)
             raw = _decode(buf[o + 20:o + 20 + size], comp, rows * cols * px_bytes)
             _scatter(raw, chans, view, r0, rows, c0, cols)

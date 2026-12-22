@@ -48,6 +48,17 @@ def ffmpeg_exe() -> str:
         return exe
 
 
+# What a clip may be. ffmpeg goes by the content, not by the ending: a playlist or manifest named .mp4 would otherwise
+# open other files of this computer or addresses on the network.
+CONTAINERS = ("mov", "matroska", "avi", "mxf", "mpeg", "mpegts", "mpegvideo", "m4v", "h264", "hevc", "asf", "flv", "dv", "nut",
+              "ivf", "gif", "wav", "w64", "mp3", "flac", "ogg", "aac", "ac3", "aiff", "caf")
+
+
+def source(path) -> list:
+    """The ffmpeg arguments that open a user's file: this file only, and only as a real container."""
+    return ["-protocol_whitelist", "file", "-format_whitelist", ",".join(CONTAINERS), "-i", path]
+
+
 def _run(args, **kw):
     return subprocess.run(args, capture_output=True, creationflags=_NO_WINDOW, **kw)
 
@@ -74,10 +85,10 @@ def probe(path: str) -> dict:
     if key in _PROBE:
         return _PROBE[key]
     exe = ffmpeg_exe()
-    lines = _run([exe, "-hide_banner", "-i", path, "-c", "copy", "-frames:v", "1", "-f", "null", "-"]).stderr.decode("utf-8", "replace")
+    lines = _run([exe, "-hide_banner", *source(path), "-c", "copy", "-frames:v", "1", "-f", "null", "-"]).stderr.decode("utf-8", "replace")
     vp9 = "Video: vp9" in lines                  # VP9 alpha needs the libvpx decoder (VHS)
     if vp9:
-        lines = _run([exe, "-hide_banner", "-c:v", "libvpx-vp9", "-i", path, "-c", "copy", "-frames:v", "1",
+        lines = _run([exe, "-hide_banner", "-c:v", "libvpx-vp9", *source(path), "-c", "copy", "-frames:v", "1",
                       "-f", "null", "-"]).stderr.decode("utf-8", "replace")
     info = None
     for line in lines.split("\n"):
@@ -118,7 +129,7 @@ def probe(path: str) -> dict:
     if info["audio"] or not frames:
         # the container duration is the longest stream (often the sound) or missing (MediaRecorder, pipes):
         # count the video frames themselves (a stream copy, no decoding)
-        cnt = _run([exe, "-hide_banner"] + (["-c:v", "libvpx-vp9"] if vp9 else []) + ["-i", path, "-map", "0:v:0", "-c", "copy",
+        cnt = _run([exe, "-hide_banner"] + (["-c:v", "libvpx-vp9"] if vp9 else []) + source(path) + ["-map", "0:v:0", "-c", "copy",
                                                                                      "-f", "null", "-"]).stderr.decode("utf-8", "replace")
         fc = re.findall(r"frame=\s*(\d+)", cnt)
         if fc and int(fc[-1]) > 0:
@@ -227,7 +238,7 @@ def decode(path, indices, size=None, info=None):
             pre = ["-ss", f"{start - 4:.6f}"] if start > 4 else []
             post = ["-ss", "4"] if start > 4 else (["-ss", f"{start:.6f}"] if start > 0 else [])
             vf = scale
-        args = [exe, "-v", "error", "-an"] + pre + dec + ["-i", path] + post + (["-vf", ",".join(vf)] if vf else []) + \
+        args = [exe, "-v", "error", "-an"] + pre + dec + source(path) + post + (["-vf", ",".join(vf)] if vf else []) + \
                ["-frames:v", str(n), "-pix_fmt", pixfmt, "-f", "rawvideo", "-"]
         res = _run(args)
         if res.returncode != 0:
@@ -252,7 +263,7 @@ def decode(path, indices, size=None, info=None):
                 out[i] = out[below[-1]]
                 continue
             if tail is None:                                     # the true last frame: decode only the last 2 s
-                res = _run([exe, "-v", "error", "-an", "-sseof", "-2"] + dec + ["-i", path] + (["-vf", ",".join(scale)] if scale else []) +
+                res = _run([exe, "-v", "error", "-an", "-sseof", "-2"] + dec + source(path) + (["-vf", ",".join(scale)] if scale else []) +
                            ["-pix_fmt", pixfmt, "-f", "rawvideo", "-"])
                 b = np.frombuffer(res.stdout, np.uint8)
                 g = b.size // (w * h * bpp)
@@ -294,7 +305,7 @@ def mix(frames: dict, picks):
 def read_audio(path, t_in, dur, sr=44100):
     """[2, S] float32 of the file from t_in for dur s (silence where the file has none)."""
     n = max(0, int(round(dur * sr)))
-    res = _run([ffmpeg_exe(), "-v", "error", "-ss", f"{max(0.0, t_in):.6f}", "-i", path, "-t", f"{dur:.6f}", "-vn",
+    res = _run([ffmpeg_exe(), "-v", "error", "-ss", f"{max(0.0, t_in):.6f}", *source(path), "-t", f"{dur:.6f}", "-vn",
                 "-ac", "2", "-ar", str(sr), "-f", "f32le", "-"])
     a = np.frombuffer(res.stdout, np.float32) if res.returncode == 0 else np.zeros(0, np.float32)
     a = a[:a.size // 2 * 2].reshape(-1, 2).T
@@ -356,7 +367,7 @@ def make_proxy(path, out_path, width=960):
     tags = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]   # never the browser's guess
     vf = f"scale={w}:{h}:flags=area:in_color_matrix={_assumed_matrix(info)}:out_color_matrix=bt709:out_range=tv"
     try:
-        res = _run([ffmpeg_exe(), "-v", "error", "-y"] + dec + ["-i", path, "-vf", vf] + codec + tags + [tmp])
+        res = _run([ffmpeg_exe(), "-v", "error", "-y"] + dec + source(path) + ["-vf", vf] + codec + tags + [tmp])
         if res.returncode != 0:
             raise RuntimeError("proxy failed: " + res.stderr.decode("utf-8", "replace")[-400:])
         os.replace(tmp, final)
