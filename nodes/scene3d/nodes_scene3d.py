@@ -27,6 +27,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
+from ...kubakub import cache_folders as cf
 from ...kubakub import save_paths as sp
 from ...kubakub import viewer as vw
 from ...kubakub.io_types import ProjectorType, RegionsType, SceneType, ViewerType
@@ -66,29 +67,21 @@ def cache_root():
     empties its temp folder at every start): setting cache_folder in kubakub.ini (a folder; 'temp' = the old place in
     ComfyUI's temp), else kubakub_cache in ComfyUI's user directory. Kept under cache_gb (default 20), least used first.
     """
-    return os.path.join(cache_base(), "kuba_scene3d")
+    return os.path.join(cache_base(), cf.SCENES)
 
 
 def cache_base(lasting=False):
     """The folder the caches live in (setting cache_folder). lasting: for what must survive a restart (downloaded map
     data): cache_folder = temp then still means ComfyUI's user directory."""
-    env = kst.get("cache_folder", "").strip()
-    if env.lower() in ("temp", "off", "0"):
-        env = ""
-        if not lasting:
-            return folder_paths.get_temp_directory()
-    return bridge.clean_path(env) if env else os.path.join(folder_paths.get_user_directory(), "kubakub_cache")
+    return cf.base(kst, folder_paths.get_temp_directory(), folder_paths.get_user_directory(), lasting)
 
 
 def cache_cap_bytes():
-    try:
-        return int(kst.number("cache_gb", 20) * 2 ** 30)
-    except ValueError:
-        return 20 * 2 ** 30
+    return cf.cap_bytes(kst)
 
 
 def _after_render():
-    bridge.maybe_purge(cache_root(), cache_cap_bytes())
+    cf.purge(kst, cache_base())
 
 
 try:

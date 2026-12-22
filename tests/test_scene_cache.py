@@ -64,6 +64,10 @@ try:
           root.startswith(folder_paths.get_user_directory()) and not root.startswith(folder_paths.get_temp_directory()))
     os.environ["KUBA_CACHE"] = os.path.join(TMP, "elsewhere")
     check("env KUBA_CACHE moves it", ns.cache_root().startswith(os.path.join(TMP, "elsewhere")))
+    from kubapack.nodes.motion import nodes_track as nt
+    os.environ["KUBA_CACHE"] = '"' + os.path.join(TMP, "two words") + '"'
+    check("a folder in quotes: scenes and tracks go to the same place", ns.cache_root() == os.path.join(TMP, "two words", "kuba_scene3d")
+          and nt.cache_dir() == os.path.join(TMP, "two words", "kuba_tracks"), f"{ns.cache_root()} {nt.cache_dir()}")
     os.environ["KUBA_CACHE"] = "temp"
     check("KUBA_CACHE=temp keeps the old place", ns.cache_root().startswith(folder_paths.get_temp_directory()))
     os.environ.pop("KUBA_CACHE")
@@ -146,6 +150,15 @@ try:
     check("purge: under the cap afterwards", left <= 2600, str(left))
     bridge.touch(os.path.join(croot, "scene_3"))                   # used again (a cache hit)
     n2, _, _ = bridge.purge(croot, cap_bytes=1, now=time.time())
+    tracks, scenes = os.path.join(TMP, "two", "kuba_tracks"), os.path.join(TMP, "two", "kuba_scene3d")
+    for d, name, age in ((tracks, "old.json", 9), (scenes, "mid", 8), (tracks, "new.json", 7)):
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(b"x" * 1000)
+        os.utime(os.path.join(d, name), (time.time() - age * 3600,) * 2)
+    bridge.purge([scenes, tracks], cap_bytes=2100)
+    check("purge: scenes and tracks count together, the oldest of both goes first",
+          sorted(os.listdir(tracks) + os.listdir(scenes)) == ["mid", "new.json"], str(os.listdir(tracks) + os.listdir(scenes)))
     check("purge: recently used entries stay even over the cap", os.path.isfile(os.path.join(fr_store, "k1.png")))
     check("touch: a hit counts as a use (not removed)", os.path.isdir(os.path.join(croot, "scene_3"))
           and not os.path.isdir(os.path.join(croot, "scene_2")))

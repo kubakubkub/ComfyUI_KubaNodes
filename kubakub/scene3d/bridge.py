@@ -452,12 +452,12 @@ def entries(root):
 
 def purge(root, cap_bytes, min_age_s=7200.0, stale_stage_s=6 * 3600.0, now=None):
     """
-    Remove the least recently used entries until the cache is under cap_bytes. Entries used in the last
+    Remove the least recently used entries until the cache (one folder, or several together) is under cap_bytes. Entries used in the last
     min_age_s stay (another queue or ComfyUI may be reading them). Staging leftovers of crashed runs go after
     stale_stage_s. -> (entries removed, bytes freed, bytes left).
     """
     now = time.time() if now is None else now
-    ents = entries(root)
+    ents = [e for r in ([root] if isinstance(root, str) else root) for e in entries(r)]
     total = sum(s for _, s, _ in ents)
     removed = freed = 0
     for p, s, t in sorted(ents, key=lambda e: e[2]):
@@ -487,10 +487,10 @@ _PURGE = {}                                       # cache root -> time of its la
 def maybe_purge(root, cap_bytes, every_s=600.0):
     """purge() in a background thread, at most once per every_s (after renders and at start)."""
     import threading
-    now = time.time()
-    if now - _PURGE.get(root, 0.0) < every_s or cap_bytes <= 0:
+    now, key = time.time(), root if isinstance(root, str) else tuple(root)
+    if now - _PURGE.get(key, 0.0) < every_s or cap_bytes <= 0:
         return None
-    _PURGE[root] = now
+    _PURGE[key] = now
 
     def run():
         try:
