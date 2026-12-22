@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -88,19 +89,51 @@ COCO_EDGES = [[0, 1], [0, 2], [1, 3], [2, 4], [5, 6], [5, 7], [7, 9], [6, 8], [8
 FACE_KEEP = [1, 33, 263, 61, 291, 199, 10, 152, 234, 454, 168, 6, 4, 13, 14, 70, 300, 105, 334, 159, 386, 145, 374]
 
 
+def num_or(v, d=None):
+    """v as a finite number (a number, or a text that is one), else d. = numOr() in web/kubakub_track.js"""
+    if isinstance(v, str):
+        try:
+            v = float(v)
+        except ValueError:
+            return d
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return d
+    try:
+        return v if math.isfinite(v) else d
+    except OverflowError:
+        return d
+
+
+def hex_or(v, d=None):
+    return v if isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v) else d
+
+
+def like(d, v):
+    """v in the kind its default d has: a number, on / off, a #rrggbb colour, a text, a list, a group of settings;
+    anything else is the default. A workflow can come from anyone. = like() in web/kubakub_track.js"""
+    if isinstance(d, bool):
+        return bool(v) if isinstance(v, (bool, int, float)) else d
+    if isinstance(d, (int, float)):
+        return num_or(v, d)
+    if isinstance(d, str):
+        if hex_or(d):
+            return hex_or(v, d)
+        return str(v) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else d
+    if isinstance(d, list):
+        return [e for e in v if isinstance(e, str) or (isinstance(e, list) and all(num_or(x) is not None and not isinstance(x, str) for x in e))] \
+            if isinstance(v, list) else d
+    if isinstance(d, dict):
+        return {**d, **({k: like(d[k], x) for k, x in v.items() if k in d} if isinstance(v, dict) else {})}
+    return v
+
+
 def settings(raw) -> dict:
     """The node's hidden settings text (JSON) merged over DEFAULTS; anything unreadable = the defaults."""
     try:
         got = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw if isinstance(raw, dict) else {})
     except json.JSONDecodeError:
         got = {}
-    out = json.loads(json.dumps(DEFAULTS))
-    for k, v in (got or {}).items():
-        if isinstance(out.get(k), dict) and isinstance(v, dict):
-            out[k].update(v)
-        elif k in out:
-            out[k] = v
-    return out
+    return like(json.loads(json.dumps(DEFAULTS)), got)
 
 
 # ------------------------------------------------------------------------------------------------

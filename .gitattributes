@@ -1,0 +1,2 @@
+# a shell script with Windows line ends does not start
+tools/hooks/pre-* text eol=lf

@@ -74,6 +74,7 @@ _PATCHED_MAX = 12
 def _with_lora(model, name: str, strength: float):
     if not name or strength == 0:
         return model
+    save_paths.local(name)
     file = vs.match_lora(name, folder_paths.get_filename_list("loras")) if not os.path.isfile(name) else name
     key = (id(model), rc.identity(model), file, float(strength))
     hit = _PATCHED.get(key)
@@ -430,6 +431,12 @@ class KUBA_Versions(io.ComfyNode):
             if unknown:
                 report += ["", "these files do not say which version they are, so their final uses the plan as it "
                                "is (no look, no LoRA, no style image): " + ", ".join(unknown)]
+                if args.disable_metadata:
+                    report += ["(ComfyUI runs with --disable-metadata: a draft's version is in the .json beside it, copy "
+                               "both into the picks folder)"]
+            used = [(v.label, vs.uses(recipes[v.number])) for v in todo]
+            if any(u for _, u in used):
+                report += ["", "made with these files, as each draft says:"] + [f"  {n}: {u}" for n, u in used if u]
         else:
             report = [vs.report(all_versions, axes, mode, left_out, picked if pick.strip() else None)]
         report += ["", f"{quality}: {len(numbers)} version(s) at {ow}x{oh} in {time.perf_counter() - t_all:.1f}s; "
@@ -485,7 +492,8 @@ class KUBA_Versions(io.ComfyNode):
     @classmethod
     def _save(cls, outs: dict, by_number: dict, recipes: dict, save_folder: str, final: bool,
               from_picks: bool) -> list[str]:
-        """Write every version as a PNG that holds its recipe (and the workflow, as Save Image does)."""
+        """Write every version as a PNG that holds its recipe (and the workflow, as Save Image does). With
+        --disable-metadata the picture holds nothing; the recipe goes into a .json beside it."""
         folder = save_paths.save_folder(save_folder, folder_paths.get_output_directory())
         if not folder:
             return []
@@ -505,8 +513,11 @@ class KUBA_Versions(io.ComfyNode):
                 n += 1
                 path = os.path.join(folder, f"{stem}_final_{n}.png" if final else f"{stem}_{n}.png")
             meta = PngInfo()
-            meta.add_text(vs.RECIPE_KEY, json.dumps(recipes[k]))
-            if not args.disable_metadata:
+            if args.disable_metadata:
+                with open(os.path.splitext(path)[0] + ".json", "w", encoding="utf-8") as f:
+                    json.dump({vs.RECIPE_KEY: recipes[k]}, f)
+            else:
+                meta.add_text(vs.RECIPE_KEY, json.dumps(recipes[k]))
                 if getattr(hid, "prompt", None) is not None:
                     meta.add_text("prompt", json.dumps(hid.prompt))
                 for name, value in (getattr(hid, "extra_pnginfo", None) or {}).items():

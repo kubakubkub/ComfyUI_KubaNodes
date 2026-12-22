@@ -22,6 +22,7 @@ import comfy.utils
 import folder_paths
 from comfy_api.latest import io
 
+from ...kubakub import cache_folders as cf
 from ...kubakub import region_cache as rc
 from ...kubakub import trackdraw as td
 from ...kubakub import shader_render as sr
@@ -54,14 +55,8 @@ CODE = _code_print()
 
 def cache_dir():
     """Tracks of earlier runs, kept across restarts: kuba_tracks in the pack's cache folder (setting cache_folder,
-    else user/kubakub_cache), at most cache_gb of tracks (least used first)."""
-    kst = rc._pack_settings()
-    env = (kst.get("cache_folder", "") if kst else "").strip()
-    if env.lower() in ("temp", "off", "0"):
-        base = folder_paths.get_temp_directory()
-    else:
-        base = os.path.expandvars(os.path.expanduser(env.strip('"'))) if env else os.path.join(folder_paths.get_user_directory(), "kubakub_cache")
-    return os.path.join(base, "kuba_tracks")
+    else user/kubakub_cache), together with the pack's other caches at most cache_gb (least used first)."""
+    return os.path.join(cf.base(rc.kst, folder_paths.get_temp_directory(), folder_paths.get_user_directory()), cf.TRACKS)
 
 
 def video_key(frames, s, fps):
@@ -78,10 +73,10 @@ def video_key(frames, s, fps):
 
 
 def cached_tracks(key):
-    path = os.path.join(cache_dir(), key + ".json")
-    if not os.path.isfile(path):
-        return None
     try:
+        path = os.path.join(cache_dir(), key + ".json")
+        if not os.path.isfile(path):
+            return None
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         os.utime(path)                             # used now: kept longest
@@ -91,17 +86,14 @@ def cached_tracks(key):
 
 
 def keep_tracks(key, data):
-    d = cache_dir()
     try:
+        d = cache_dir()
         os.makedirs(d, exist_ok=True)
         tmp = os.path.join(d, key + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, separators=(",", ":"))
         os.replace(tmp, os.path.join(d, key + ".json"))
-        from ...kubakub.scene3d import bridge
-        kst = rc._pack_settings()
-        cap = int(float(kst.number("cache_gb", 20) if kst else 20) * 2 ** 30)
-        bridge.maybe_purge(d, cap)
+        cf.purge(rc.kst, os.path.dirname(d))
     except Exception as e:  # noqa: BLE001
         log.warning("[KUBA tracker] tracks not kept in the cache: %s", e)
 

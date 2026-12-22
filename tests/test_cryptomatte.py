@@ -138,5 +138,58 @@ for codec in ("ZIP", "PIZ"):
             tg = cm.tags_from(r["channels"], mt, lays[mt]["manifest"], lab, len(names))
             check(f"Blender {codec}: windows tagged glass", all(t == ["glass"] for n, t in zip(names, tg) if n.startswith("window")))
 
+# --- broken files end with a message, soon and without filling the memory
+import struct  # noqa: E402
+import time  # noqa: E402
+import tracemalloc  # noqa: E402
+import zlib  # noqa: E402
+
+
+def attr(name, typ, raw, size=None):
+    return name + b"\0" + typ + b"\0" + struct.pack("<i", len(raw) if size is None else size) + raw
+
+
+def head(w, h, *more, flags=2, comp=3, chans=(b"R",)):
+    ch = b"".join(c + b"\0" + struct.pack("<iB3xii", 2, 0, 1, 1) for c in chans) + b"\0"
+    return struct.pack("<iI", exr.MAGIC, flags) + attr(b"channels", b"chlist", ch) + attr(b"compression", b"compression", bytes([comp])) + \
+        attr(b"dataWindow", b"box2i", struct.pack("<4i", 0, 0, w - 1, h - 1)) + b"".join(more) + b"\0"
+
+
+def one_block(hdr, y, data):
+    return hdr + struct.pack("<Q", len(hdr) + 8) + struct.pack("<ii", y, len(data)) + data
+
+
+multi = head(4, 4, attr(b"name", b"string", b"a"), attr(b"chunkCount", b"int", struct.pack("<i", -1)), flags=0x1002)
+bad = {
+    "a text list with a negative length": struct.pack("<iI", exr.MAGIC, 2) + attr(b"v", b"stringvector", struct.pack("<i", -4)) + b"\0",
+    "an attribute with a negative size": struct.pack("<iI", exr.MAGIC, 2) + attr(b"a", b"x", b"", -8) + b"\0" * 8,
+    "a size no picture has": head(2000000, 2000000) + b"\0" * 64,
+    "a big size in a small file": head(30000, 16000) + b"\0" * 9000,
+    "a size below one": head(-5, 4) + b"\0" * 64,
+    "a block that unpacks to far more than it should": one_block(head(4, 4), 0, zlib.compress(b"\0" * (200 << 20), 9)),
+    "a block that holds too little": one_block(head(4, 4), 0, zlib.compress(b"\0" * 8)),
+    "a block outside the picture": one_block(head(4, 4), 400, zlib.compress(b"\0" * 64)),
+    "tiles without a size": head(4, 4, attr(b"tiles", b"tiledesc", struct.pack("<IIB", 0, 0, 0)), flags=0x202) + b"\0" * 64,
+    "a part with a negative number of blocks": multi + b"\0" + b"\0" * 64,
+}
+with tempfile.TemporaryDirectory() as d:
+    p = os.path.join(d, "b.exr")
+    for what, data in bad.items():
+        with open(p, "wb") as f:
+            f.write(data)
+        for read in (exr.read, exr.read_headers):
+            tracemalloc.start()
+            t0 = time.perf_counter()
+            try:
+                read(p)
+                said = "" if read is exr.read else "read"          # the header alone may be fine
+            except ValueError as e:
+                said = str(e)
+            took, peak = time.perf_counter() - t0, tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            check(f"broken EXR, {read.__name__}: {what}", bool(said) and took < 5 and peak < 50 << 20, f"{said} {took:.1f}s {peak >> 20} MB")
+    exr.write(p, {"R": np.zeros((2000, 3000), np.float32)})        # all black packs best: still read
+    check("an all black picture is read", exr.read(p)["channels"]["R"].shape == (2000, 3000))
+
 print("\n" + ("ALL OK" if not failures else f"{len(failures)} FAILED: {failures}"))
 sys.exit(1 if failures else 0)

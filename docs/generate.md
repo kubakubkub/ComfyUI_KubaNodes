@@ -480,7 +480,10 @@ and the seed. Copy the drafts you like into a folder of your own, paste its path
 detail with exactly what it was made with, whatever the sheet says now; the finals land in
 `<save_folder>/final` under the name of their draft. Drafts of several runs and sheets can sit in one picks
 folder. An image that does not say which version it is (a renamed older draft, a picture from elsewhere) is
-still scaled up and detailed, with the plan as it is (no look, no LoRA, no style image); the report names it.
+still scaled up and detailed, with the plan as it is (no look, no LoRA, no style image); the report names it. The
+report also lists the style images, starting images and LoRAs the drafts name. When ComfyUI runs with
+`--disable-metadata`, the pictures hold nothing: each draft's version is in a `.json` of the same name beside it, so
+copy both into the picks folder.
 
 How it works:
 - **Draft**: canvas and regions are scaled down to `draft_long_edge`; regions that get the same prompt and

@@ -276,7 +276,7 @@ function buildPlan(node) {
       : f("x", "x", "Metres along the wall from its middle (+ = right)", 0.5) + f("height", "height", "Metres above the ground", 0.5)
         + f("distance", "out", "Metres from the wall towards the audience", 0.5) + f("power", "watts", "Brightness in watts", 50)
         + f("extra", L.type === "spot" ? "angle" : "size", L.type === "spot" ? "Cone angle in degrees" : "Size in metres: larger = softer shadows", L.type === "spot" ? 1 : 0.1))
-      + `<label title="Colour of the light"><input type="color" data-k="color" value="${L.color}"></label>`;
+      + `<label title="Colour of the light"><input type="color" data-k="color" value="${/^#[0-9a-f]{6}$/i.test(L.color) ? L.color : "#ffffff"}"></label>`;
     fields.dataset.lamp = `${st.sel}:${L.type}`;
     fields.querySelectorAll("input").forEach(inp => inp.addEventListener("input", () => {
       const now = lamps(), T = now[st.sel];

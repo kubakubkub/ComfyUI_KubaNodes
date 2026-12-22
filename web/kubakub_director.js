@@ -917,7 +917,7 @@ const isVideoName = n => VIDEO_RE.test(String(n || ""));
 // and drops are its own, the window leaves them alone
 const foreign = e => !!e.target?.closest?.("[data-kk-own-events]");
 const isVideo = L => L?.kind === "image" && /^(file|path):/.test(L.source || "") && isVideoName(L.source);   // path: = linked from disk
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const slug = s => String(s).replace(/[^\w.+\-]+/g, "_").replace(/^_+|_+$/g, "") || "layer";
 function note(text, ms = 3200) {
   injectStyle();
@@ -1182,7 +1182,7 @@ class Director {
             + (b.trigger === "every" ? num(b, i, "every", "every s") : b.trigger === "markers" ? "" : num(b, i, "nth", "every nth")) : ""}
           ${b.path === "position" && (b.type === "drift" || b.type === "pulse" || b.type === "audio" || b.type === "oscillate" && b.wave !== "circle") ? num(b, i, "angle", "angle °") : ""}
           ${b.type === "repeat" ? "" : b.type === "loop" ? `<label class="kkd-mf"><span>mode</span><select data-mi="${i}" data-mk="mode">${["cycle", "pingpong", "continue"].map(m => opt(m, b.mode)).join("")}</select></label>`
-            : `${num(b, i, "t_start", "from s")}<label class="kkd-mf"><span>to s</span><input type="text" inputmode="decimal" data-num data-mi="${i}" data-mk="t_end" value="${mNum(b, "t_end", -1) < 0 ? "" : b.t_end}" placeholder="end"></label>${b.type === "drift" || b.type === "stagger" || b.type === "field" ? "" : num(b, i, "fade", "fade s")}`}</div>
+            : `${num(b, i, "t_start", "from s")}<label class="kkd-mf"><span>to s</span><input type="text" inputmode="decimal" data-num data-mi="${i}" data-mk="t_end" value="${mNum(b, "t_end", -1) < 0 ? "" : esc(b.t_end)}" placeholder="end"></label>${b.type === "drift" || b.type === "stagger" || b.type === "field" ? "" : num(b, i, "fade", "fade s")}`}</div>
         ${b.type === "swap" ? `<div class="kkd-mwith" data-tip="The layers that trade masks with this one. Each needs its own 'clip to'. The pictures stay where they are: each layer shows through the mask of the next one, from the top of the layer list down">` +
           (this.layers.filter(q => q !== L && q.kind !== "base").map(q => `<label><input type="checkbox" data-mi="${i}" data-mwith="${esc(q.id)}" ${(b.with || []).includes(q.id) ? "checked" : ""} ${q.clip ? "" : "disabled"}><span>${esc(q.name || q.id)}</span><em>${q.clip ? esc(q.clip) : "no clip"}</em></label>`).join("") || "no other layers yet") + `</div>` +
           (() => { const n = (b.with || []).filter(id => this.layers.some(q => q.id === id && q.clip)).length, tr = b.trigger || "beats";
@@ -1316,9 +1316,9 @@ class Director {
       <div class="kkd-field"><span>avoid</span><input type="text" data-h3="avoid" value="${esc(H.avoid)}" placeholder="no text, the architecture never changes (default)"><span></span></div>
       <div class="kkd-sub">clips <span class="kkd-grow"></span><button class="kkd-pill" style="padding:2px 8px;font-size:12px" data-cadd data-tip="A clip between the markers around the playhead, or the next 3 s">+ clip</button></div>
       ${this.tl.clips.map(c => `<div data-cid="${esc(c.id)}" style="border:1px solid ${c.id === focusId ? "var(--orange)" : "var(--line)"};border-radius:10px;padding:8px;margin:6px 0;${c.on === false ? "opacity:.5" : ""}">
-        <div class="kkd-field" style="grid-template-columns:auto auto auto auto auto auto 1fr auto"><span>from</span><input type="text" data-cf="t_start" value="${c.t_start}" style="width:56px">
+        <div class="kkd-field" style="grid-template-columns:auto auto auto auto auto auto 1fr auto"><span>from</span><input type="text" data-cf="t_start" value="${esc(c.t_start)}" style="width:56px">
           <button class="kkd-pill" style="padding:1px 7px;font-size:12px" data-cact="start" data-tip="Start at the playhead">here</button>
-          <span>to</span><input type="text" data-cf="t_end" value="${c.t_end}" style="width:56px">
+          <span>to</span><input type="text" data-cf="t_end" value="${esc(c.t_end)}" style="width:56px">
           <button class="kkd-pill" style="padding:1px 7px;font-size:12px" data-cact="end" data-tip="End at the playhead">here</button><span></span>
           <button class="kkd-x" data-cact="del" data-tip="Remove the clip">×</button></div>
         <div class="kkd-field"><span>type</span><select data-cf="mode"><option value="keyframes" ${c.mode === "keyframes" ? "selected" : ""}>keyframes (start + end frame)</option><option value="reference" ${c.mode === "reference" ? "selected" : ""}>reference (layers, music, sequence)</option></select><span></span></div>
@@ -2728,7 +2728,7 @@ class Director {
     if (!this.croppable(L)) { bar.kkdHTML = `<span>select an image or video layer to crop</span><button class="kkd-pill" data-crop-done>done</button>`; return; }
     const F = this.cropFrame(L), c = this.cropPx(L), sw = c ? c[2] - c[0] : iw(L.img), sh = c ? c[3] - c[1] : ih(L.img), name = this.cropR || "free";
     bar.kkdHTML = `<b>crop</b>` + CROP_RATIOS.map(n => n === "picture" ? "canvas" : n).map(n => `<button class="kkd-pill" data-crop-r="${n}" aria-pressed="${n === name}" data-tip="${n === "canvas" ? "The shape of the canvas (the matrix)" : n === "original" ? "The shape of the layer's picture" : n === "free" ? "Any shape" : "Window " + n}">${n}</button>`).join("")
-      + `<button class="kkd-pill" data-crop-swap data-tip="Turn the window: wide ↔ tall">⇄</button><span>${sw} × ${sh} px of the picture · ${ratioName(Math.max(1, F.box[2]), Math.max(1, F.box[3]))}</span>`
+      + `<button class="kkd-pill" data-crop-swap data-tip="Turn the window: wide ↔ tall">⇄</button><span>${esc(sw)} × ${esc(sh)} px of the picture · ${ratioName(Math.max(1, F.box[2]), Math.max(1, F.box[3]))}</span>`
       + `<button class="kkd-pill" data-crop-reset data-tip="Show all of the picture again">reset</button><button class="kkd-pill accent" data-crop-done data-tip="Back to move|Enter">done</button>`;
   }
   cropSwap() {                                       // wide <-> tall: the window turned about its centre (inside the picture)
@@ -3039,7 +3039,7 @@ class Director {
       + ((info.uses || []).some(u => SHADER_REGION.includes(u)) ? `<div style="font-size:11px;opacity:.7;margin:2px 0 6px">${L.clip && this.labels ? "every region the layer is clipped to is a region of its own for this shader" : "this shader treats every region on its own: clip the layer to regions (the whole shape is one region now)"}</div>` : "")
       + `<div class="kkd-field" data-tip="A material of several shaders: a copy of this layer on top, with the same shape and the same regions · pick its shader under 'fill' and how it is laid over this one under 'blend'"><span>stack</span><span><button class="kkd-pill" data-id="sh-stack">+ shader on top</button></span><span></span></div>`
       + (info.controls || []).filter(c => c.colour && c.name.endsWith("_r")).map(c => `<div class="kkd-field" data-tip="${esc(c.about || c.colour)} · a colour of the shader; its red, green and blue can have keyframes of their own"><span>${esc(c.colour.replace(/_/g, " "))}</span><input type="color" data-shcol="${esc(c.colour)}" value="#${["r", "g", "b"].map(ch => Math.round(Math.min(1, Math.max(0, num(`${c.colour}_${ch}`, (info.controls.find(q => q.name === `${c.colour}_${ch}`) || c).default))) * 255).toString(16).padStart(2, "0")).join("")}"><span></span></div>`).join("")
-      + (info.controls || []).filter(c => !c.colour).map(c => `<div class="kkd-field" data-tip="${esc(c.about || c.name)} · ${c.min} to ${c.max}, ${c.default} at the start"><span>${esc(c.name.replace(/_$/, ""))}</span><input type="range" data-shc="${esc(c.name)}" min="${c.min}" max="${c.max}" step="any" value="${num(c.name, c.default)}"><span class="v" data-shcv="${esc(c.name)}">${+num(c.name, c.default).toFixed(3)}</span></div>`).join("");
+      + (info.controls || []).filter(c => !c.colour).map(c => `<div class="kkd-field" data-tip="${esc(c.about || c.name)} · ${esc(c.min)} to ${esc(c.max)}, ${esc(c.default)} at the start"><span>${esc(c.name.replace(/_$/, ""))}</span><input type="range" data-shc="${esc(c.name)}" min="${esc(c.min)}" max="${esc(c.max)}" step="any" value="${esc(num(c.name, c.default))}"><span class="v" data-shcv="${esc(c.name)}">${+num(c.name, c.default).toFixed(3)}</span></div>`).join("");
   }
   renderInspector() {
     const L = this.layers[this.sel]; if (!L) return; const $ = id => this.$(id);
@@ -3137,7 +3137,7 @@ class Director {
     if (!I) { box.innerHTML = `<div class="kkd-lstatus err">video not loaded: ${esc(L.verr || "run the workflow once")}</div>`; return; }
     // L.media is never replaced here: a timeline drag holds on to its segments
     const M = L.media || (L.media = this.mediaDefaults(null)), fmt = v => (+v).toFixed(3).replace(/\.?0+$/, "") || "0";
-    const num = (i, k, v, tip) => `<input type="text" data-ms="${i}" data-mk="${k}" value="${v}" data-tip="${esc(tip)}" style="width:100%;padding:2px 6px">`;
+    const num = (i, k, v, tip) => `<input type="text" data-ms="${i}" data-mk="${k}" value="${esc(v)}" data-tip="${esc(tip)}" style="width:100%;padding:2px 6px">`;
     box.innerHTML = `
       <div class="kkd-sub">video <span class="kkd-grow"></span><span style="font-weight:400;letter-spacing:0;text-transform:none">${esc(I.w)}×${esc(I.h)} · ${fmt((+I.fps).toFixed(2))} fps · ${(+I.duration).toFixed(2)} s${I.alpha ? " · alpha" : ""}${I.audio ? " · sound" : ""}</span></div>
       ${M.segments.map((q, i) => `<div data-msi="${i}" style="border:1px solid ${i === this.segSel ? "var(--orange)" : "var(--line)"};border-radius:10px;padding:6px 8px;margin:4px 0;font-size:12px;display:grid;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr);gap:4px 6px;align-items:center">
@@ -3640,7 +3640,7 @@ class Director {
       <div class="kkd-field"><span>size</span><select data-ex="scale">${[1, 0.75, 0.5, 0.25].map(v => `<option value="${v}" ${v === x.scale ? "selected" : ""}>${v === 1 ? "delivery (matrix)" : Math.round(v * 100) + " %"}</option>`).join("")}</select><span style="color:var(--muted);font-size:12px">${x.format === "preview" ? "half of it" : W + " × " + H}</span></div>
       <div class="kkd-field"><span>alpha</span><label style="font-size:13px"><input type="checkbox" data-ex="alpha" ${x.alpha ? "checked" : ""} ${withAlpha ? "" : "disabled"}> layers only, transparent outside ${withAlpha ? "" : "(png / prores 4444)"}</label><span></span></div>
       <div class="kkd-field"><span>name</span><input type="text" data-ex="name" value="${esc(x.name)}"><span></span></div>
-      <div class="kkd-lstatus">${dur.toFixed(2)} s at ${fps} fps = ${Math.max(1, Math.round(dur * fps))} frames, Rec.709, with the timeline sound. Only this node runs (not the H3 / LTX nodes after it); the composition is saved into the node first. Into output/kubakub_director/&lt;name&gt;_&lt;time&gt;/.</div>
+      <div class="kkd-lstatus">${dur.toFixed(2)} s at ${esc(fps)} fps = ${Math.max(1, Math.round(dur * fps))} frames, Rec.709, with the timeline sound. Only this node runs (not the H3 / LTX nodes after it); the composition is saved into the node first. Into output/kubakub_director/&lt;name&gt;_&lt;time&gt;/.</div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button class="kkd-pill accent" data-ex-go ${this.exportJob ? "disabled" : ""}>render and export</button>
       <span data-id="ex-status" class="kkd-lstatus" style="margin:0">${esc(this.exportMsg || "")}</span></div>`;
   }

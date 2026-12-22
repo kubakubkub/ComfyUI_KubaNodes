@@ -63,7 +63,7 @@ def _wave(path):
     key = (path, st.st_mtime_ns, st.st_size)
     if key not in _WAVES:
         sr = 2000
-        res = md._run([md.ffmpeg_exe(), "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"])
+        res = md._run([md.ffmpeg_exe(), "-v", "error", *md.source(path), "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"])
         mono = np.frombuffer(res.stdout, np.float32) if res.returncode == 0 else np.zeros(0, np.float32)
         while len(_WAVES) >= 64:
             _WAVES.pop(next(iter(_WAVES)))

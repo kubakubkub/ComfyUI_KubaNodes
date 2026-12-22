@@ -42,6 +42,7 @@ from ...kubakub.director.blend import MODES
 from ...kubakub.io_types import DirectorType, RegionsType, SceneType, TracksType
 from ...kubakub.types import Regions
 from ...kubakub import imio
+from ...kubakub import save_paths
 
 log = logging.getLogger("KUBA.regions")
 
@@ -83,9 +84,8 @@ FILE_CACHE_BYTES = 2 << 30         # at most ~2 GB of decoded imports kept betwe
 def _load_input_file(name):
     """'kuba_director/x.png' from ComfyUI's input folder -> RGBA float (read only, shared between runs), or None.
     Decoded once per file version (path + size + mtime); an edited or replaced file is read again."""
-    base = os.path.realpath(folder_paths.get_input_directory())
-    path = os.path.realpath(os.path.join(base, name))
-    if not path.startswith(base + os.sep) or not os.path.isfile(path) or md.is_video(path):
+    path = _input_path(name)
+    if not path or md.is_video(path):
         return None
     st = os.stat(path)
     key = (path, st.st_size, st.st_mtime_ns)
@@ -235,16 +235,12 @@ def _projector_image(doc, layer_id, source, base, sources, labels, table, mask_c
 
 def _input_path(name):
     """A file in ComfyUI's input folder (no escaping it), or None."""
-    base = os.path.realpath(folder_paths.get_input_directory())
-    path = os.path.realpath(os.path.join(base, name))
-    return path if path.startswith(base + os.sep) and os.path.isfile(path) else None
+    return save_paths.inside(folder_paths.get_input_directory(), name)
 
 
 def _output_path(name):
     """A file in ComfyUI's output folder (no escaping it), or None."""
-    base = os.path.realpath(folder_paths.get_output_directory())
-    path = os.path.realpath(os.path.join(base, name))
-    return path if path.startswith(base + os.sep) and os.path.isfile(path) else None
+    return save_paths.inside(folder_paths.get_output_directory(), name)
 
 
 def _source_video(ref):
@@ -261,23 +257,28 @@ def _source_video(ref):
     return _input_path(name) if name and md.is_video(name) else None
 
 
-PATHS_OFF = ("files by path are off while ComfyUI listens on the network (--listen). Put the file into ComfyUI's input "
-             "folder, or allow it with  remote_paths = on  in kubakub.ini [settings]")
+PATHS_OFF = ("files by path are off while ComfyUI is open to other computers (--listen, a tunnel). Put the file into "
+             "ComfyUI's input folder, or allow it with  remote_paths = on  in kubakub.ini [settings]")
 
 
-def _route_paths_ok():
-    """May a request to the window's routes name a file by its path ('path:...', hdri_file)? Yes on this computer
-    only; with --listen only when kubakub.ini says remote_paths = on. A workflow that runs is not affected."""
-    return kst.route_paths_ok()
+def _route_paths_ok(request):
+    """May this request to the window's routes name a file by its path ('path:...', hdri_file)? See
+    settings.route_paths_ok. A workflow that runs is not affected."""
+    return kst.route_paths_ok(request)
 
 
 def _doc_names_paths(doc):
-    """Does a document sent to a route read files by path (video / image sources 'path:...', a light's HDRI)?"""
+    """Does a document sent to a route read files by path (video / image sources 'path:...', also of one piece of a
+    video layer, a light's HDRI)?"""
     doc = doc if isinstance(doc, dict) else {}
     for L in doc.get("layers") or []:
         if not isinstance(L, dict):
             continue
         lt = L.get("light") if isinstance(L.get("light"), dict) else {}
+        m = L.get("media") if isinstance(L.get("media"), dict) else {}
+        pieces = m.get("segments") if isinstance(m.get("segments"), list) else []
+        if any(str(s.get("file") or "").startswith("path:") for s in pieces if isinstance(s, dict)):
+            return True
         if str(L.get("source") or "").startswith("path:") or str(lt.get("hdri_file") or "").strip():
             return True
     pm = doc.get("projection_mask") if isinstance(doc.get("projection_mask"), dict) else {}
@@ -287,7 +288,7 @@ def _doc_names_paths(doc):
 def _local_file(p):
     """An absolute path on a local drive (no UNC / device paths: isfile would already open SMB), or None."""
     p = os.path.expandvars(str(p or "").strip().strip('"'))
-    if not p or p.replace("/", "\\").startswith("\\\\"):
+    if not p or save_paths.is_network(p):
         return None
     drive = os.path.splitdrive(p)[0]
     return p if len(drive) == 2 and drive[1] == ":" and os.path.isabs(p) and os.path.isfile(p) else None
@@ -638,9 +639,8 @@ def timeline_audio(doc, sample_rate=44100):
     name = str(a.get("file") or "")
     wave, sr, note = None, sample_rate, ""
     if name:
-        base = os.path.realpath(folder_paths.get_input_directory())
-        path = os.path.realpath(os.path.join(base, name))
-        if path.startswith(base + os.sep) and os.path.isfile(path):
+        path = _input_path(name)
+        if path:
             from comfy_extras.nodes_audio import load as load_audio
             wave, sr = load_audio(path)
             wave = wave.float()
@@ -894,8 +894,9 @@ def file_stamps(doc):
     if not isinstance(doc, dict):
         return out
     au = str(((doc.get("timeline") or {}).get("audio") or {}).get("file") or "")
-    if au and os.path.isfile(os.path.join(folder_paths.get_input_directory(), au)):
-        out.append(_stamp(au, os.path.join(folder_paths.get_input_directory(), au)))
+    aup = _input_path(au)
+    if aup:
+        out.append(_stamp(au, aup))
     pmsrc = str(((doc.get("projection_mask") or {}) if isinstance(doc.get("projection_mask"), dict) else {}).get("source") or "")
     pmp = _local_file(pmsrc[5:]) if pmsrc.startswith("path:") else _input_path(pmsrc[5:]) if pmsrc.startswith("file:") else None
     if pmp:                                       # the mask file can change on disk without the document changing
@@ -907,8 +908,8 @@ def file_stamps(doc):
             if md.is_video(ref):
                 p = _source_video(ref)
             else:
-                p = os.path.join(folder_paths.get_input_directory(), ref[5:]) if ref.startswith("file:") else None
-            if p and os.path.isfile(p):
+                p = _input_path(ref[5:]) if ref.startswith("file:") else None
+            if p:
                 out.append(_stamp(ref, p))
     return out
 
@@ -1286,11 +1287,8 @@ def _load_diffuse_file(name):
     """A crop the window or _diffuse_crop made: 'temp:<name in temp/>' (or in input/, from an older window) -> RGBA float."""
     if not str(name).startswith("temp:"):
         return _load_input_file(name)
-    base = os.path.realpath(folder_paths.get_temp_directory())
-    path = os.path.realpath(os.path.join(base, name[5:]))
-    if not path.startswith(base + os.sep) or not os.path.isfile(path):
-        return None
-    return colour.read_image(path)[0]
+    path = save_paths.inside(folder_paths.get_temp_directory(), name[5:])
+    return colour.read_image(path)[0] if path else None
 
 
 def _diffuse_crop(uid, last, doc, layer_id, box):
@@ -1368,9 +1366,8 @@ def _register_routes():
         try:
             ref = (await request.json()).get("image") or {}
             root = folder_paths.get_input_directory() if ref.get("type") == "input" else folder_paths.get_temp_directory()
-            root = os.path.realpath(root)
-            path = os.path.realpath(os.path.join(root, ref.get("subfolder", ""), ref.get("filename", "")))
-            if not path.startswith(root + os.sep) or not os.path.isfile(path):
+            path = save_paths.inside(root, os.path.join(str(ref.get("subfolder") or ""), str(ref.get("filename") or "")))
+            if not path:
                 return web.json_response({"error": "image not found"}, status=404)
             img = imio.imread(path, cv2.IMREAD_COLOR)
             rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
@@ -1396,7 +1393,7 @@ def _register_routes():
             if last is None or last.get("scene") is None:
                 return web.json_response({"error": "run the workflow once with a scene connected to the director"}, status=409)
             doc = body.get("doc") or {}
-            if _doc_names_paths(doc) and not _route_paths_ok():
+            if _doc_names_paths(doc) and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
             for L in doc.get("layers") or []:          # a light's HDRI: a file on this computer, never a network share
                 lt = L.get("light") if isinstance(L, dict) and isinstance(L.get("light"), dict) else None
@@ -1427,7 +1424,7 @@ def _register_routes():
         import asyncio
         try:
             name = str((await request.json()).get("source") or "")        # 'file:<name in input/>' or 'path:<file>'
-            if name.startswith("path:") and not _route_paths_ok():
+            if name.startswith("path:") and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
             path = _source_video(name)
             if not path:
@@ -1465,7 +1462,7 @@ def _register_routes():
                 return web.json_response({"error": "run the workflow once, then set the projection mask"}, status=409)
             notes = []
             doc = {"projection_mask": dict(body.get("pm") or {}, on=True)}
-            if _doc_names_paths(doc) and not _route_paths_ok():
+            if _doc_names_paths(doc) and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
             m = await asyncio.get_running_loop().run_in_executor(None, projection_mask, doc, last["scene"], last["W"], last["H"], notes)
             if m is None:

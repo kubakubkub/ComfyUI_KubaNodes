@@ -74,13 +74,14 @@ def load_mesh(path):
     if ext == ".obj":
         return load_obj(path)
     try:
-        import trimesh
+        import trimesh  # noqa: F401
     except ImportError as exc:
         raise ImportError(
             f"{ext} needs trimesh. Either pip install trimesh into the ComfyUI "
             "environment, or export the mesh as OBJ, which is read natively."
         ) from exc
-    m = trimesh.load(path, force="mesh")
+    from ...kubakub import model_files
+    m = model_files.load(path, force="mesh")
     return np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
 
 
@@ -195,7 +196,7 @@ def rasterize_depth(verts, faces, azimuth_deg=0.0, elevation_deg=0.0,
 
 def _mesh_file(mesh_path):
     """The pasted mesh path, or the built-in sample model when the field is empty -> (path, is the sample)."""
-    path = save_paths.local(str(mesh_path or "").strip().strip('"'))
+    path = save_paths.typed(mesh_path)
     if not path:                                       # nothing pasted yet: the sample facade (an OBJ in metres, Y up)
         return samples.model(folder_paths.get_temp_directory()), True
     if not os.path.isfile(path):
@@ -214,14 +215,12 @@ def _sample_note(mesh_units, up_axis):
 
 def _mesh_stamp(mesh_path, **_):
     """The mesh file's path + size + mtime: an edited mesh re-runs the node (the widget text alone does not change)."""
-    p = str(mesh_path or "").strip().strip('"')
     try:
-        if save_paths.is_network(p):
-            return p
+        p = save_paths.typed(mesh_path)
         st = os.stat(p)
         return f"{p}|{st.st_size}|{st.st_mtime_ns}"
-    except OSError:
-        return p
+    except (OSError, ValueError):                       # not there, or a network path (the run says so)
+        return str(mesh_path)
 
 
 class MeshOrthoFieldKub:

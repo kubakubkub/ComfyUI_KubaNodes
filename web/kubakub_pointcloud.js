@@ -6,7 +6,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { inputSource, isOld, nodeWide, oldNote } from "./kubakub_panel.js";
-import { LAV, ORANGE, PALETTE, delaunayEdges, esc, frameURL, hideWidget, mstEdges, renderWithSavers, stop, tidyRows, viewURL } from "./kubakub_track.js";
+import { LAV, ORANGE, PALETTE, delaunayEdges, esc, frameURL, hexOr, hideWidget, like, mstEdges, numOr, renderWithSavers, stop, tidyRows, viewURL } from "./kubakub_track.js";
 import { CAM_KEYS, basis, cameraAt, curvesOf, forceField, gridSize, gridUV, morphAt, project, rankPerm, regionKinds, trackEdges, trackWorld, trailStride,
   BANDS, BLINK, ROW, CLOSED, CURL_SCALE, CURL_SPEED, CURVE_KINDS, FLOW_STEPS, FINE, LUMA, MAX_CURVE_PTS, MAX_CURVES, MAX_TRACKED, REGION_KINDS, TRAIL_STEPS, WAVES, WHERE } from "./kubakub_pointcloud_math.js";
 
@@ -208,12 +208,17 @@ async function defaults() {
 function merged(raw, def) {                           // the look on the widget over the defaults (pointcloud.look() clamps on the server)
   const out = clone(def || {}); let j = {};
   try { j = raw ? JSON.parse(raw) : {}; } catch { j = {}; }
-  for (const [k, v] of Object.entries(j)) {
-    if (v && typeof v === "object" && !Array.isArray(v) && out[k] && typeof out[k] === "object") {
-      for (const [k2, v2] of Object.entries(v)) out[k][k2] = v2 && typeof v2 === "object" && !Array.isArray(v2) ? { ...(out[k][k2] || {}), ...v2 } : v2;
-    } else out[k] = v;
+  if (!j || typeof j !== "object" || Array.isArray(j)) j = {};
+  for (const [k, v] of Object.entries(j)) {            // every value takes the kind of its default: the look can come from anyone
+    if (!def) { out[k] = v; continue; }                // no defaults (the server did not answer): as it is, the rows escape
+    if (!Object.hasOwn(out, k)) continue;
+    if (k === "tint") { if (Array.isArray(v) && v.length === 2) out.tint = out.tint.map((d, i) => hexOr(v[i], d)); }
+    else if (k === "regions") out.regions = v && typeof v === "object" && !Array.isArray(v) ? v : null;       // names -> kinds, checked by regionKinds()
+    else if (k === "camera") { out.camera = like(out.camera, v);
+      out.camera.path = out.camera.path.filter(p => Array.isArray(p) && p.length === 6 && p.every(x => numOr(x) !== undefined)); }
+    else if (k !== "curves") out[k] = like(out[k], v);
   }
-  out.curves = curvesOf(out); delete out.forces;       // older looks, read once as pointcloud.look() does
+  out.curves = curvesOf({ curves: j.curves, forces: j.forces }); delete out.forces;       // older looks, read once as pointcloud.look() does
   if (out.where === "arrows") out.where = "forces";
   return out;
 }
@@ -616,7 +621,7 @@ function cloudUI(node) {
       + EASES.map(o => `<button data-ease="${o}" aria-pressed="${!rec && lk.camera.ease === o}">${o}</button>`).join("");
     presets.innerHTML = `<span class="k">moves</span>` + Object.entries(PRESETS).map(([k, p]) => `<button data-preset="${k}" title="${p[2]}, from the view you see">${k}</button>`).join("")
       + `<button data-hand aria-pressed="${lk.camera.shake > 0}" title="A little shake, like a camera in the hand (on top of any move)">handheld</button>`
-      + (lk.camera.shake > 0 ? `<input type="range" data-shake min="0.05" max="2" step="0.05" value="${lk.camera.shake}" title="How much it shakes" style="max-width:70px">` : "")
+      + (lk.camera.shake > 0 ? `<input type="range" data-shake min="0.05" max="2" step="0.05" value="${esc(lk.camera.shake)}" title="How much it shakes" style="max-width:70px">` : "")
       + `<button data-rec class="${st.rec ? "act" : ""}" aria-pressed="${!!st.rec}" title="Plays the clip and records how you drag and scroll on the picture; that is the camera move then">${st.rec ? "■ stop" : "● record"}</button>`
       + (rec ? `<button data-forget title="Forget the recorded move (back to start → end)">forget the recording</button>` : "");
   }
@@ -644,14 +649,14 @@ function cloudUI(node) {
 
   // ---- the settings, in sections that fold
   const pills = (path, label, opts, v) => `<div class="kkp-row"><span class="k">${label}</span>${opts.map(o => `<button data-set="${path}" data-val="${esc(o)}" aria-pressed="${String(v) === String(o)}">${esc(o)}</button>`).join("")}</div>`;
-  const range = (path, label, min, max, step, v, tip = "") => `<div class="kkp-row" title="${esc(tip)}"><span class="k">${label}</span><input type="range" data-in="${path}" min="${min}" max="${max}" step="${step}" value="${v}"><span class="v">${v}</span></div>`;
+  const range = (path, label, min, max, step, v, tip = "") => `<div class="kkp-row" title="${esc(tip)}"><span class="k">${label}</span><input type="range" data-in="${path}" min="${min}" max="${max}" step="${step}" value="${esc(v)}"><span class="v">${esc(v)}</span></div>`;
   const opened = () => (node.properties ||= {}).kkp_open ||= {};
   const section = (key, title, body) => { const o = !!opened()[key];
     return `<div class="kkp-sec"><h4 data-fold="${key}">${o ? "▾" : "▸"} ${title}</h4>${o ? body : ""}</div>`; };
   function sections() {
     const lk = getLook(), m = st.meta, out = [];
     let h = pills("colour", "colour", COLOURS, lk.colour);
-    if (lk.colour === "tint") h += `<div class="kkp-row"><span class="k">tint</span><input type="color" data-in="tint.0" value="${lk.tint[0]}"> dark → bright <input type="color" data-in="tint.1" value="${lk.tint[1]}"></div>`;
+    if (lk.colour === "tint") h += `<div class="kkp-row"><span class="k">tint</span><input type="color" data-in="tint.0" value="${esc(lk.tint[0])}"> dark → bright <input type="color" data-in="tint.1" value="${esc(lk.tint[1])}"></div>`;
     h += pills("blend", "blend", BLENDS, lk.blend);
     if (m?.depth_from === "node") h += pills("near", "near is", ["bright", "dark"], lk.near);
     out.push(["look", "look", h]);
@@ -684,7 +689,7 @@ function cloudUI(node) {
     let fo = `<div class="kkp-row"><span class="k">curves</span><button data-draw aria-pressed="${st.drawing}" title="Drag on the picture with the mouse: a curve the flowing points near it follow (what it does: the pills below)">${st.drawing ? "done" : "draw curves"}</button>`
       + (nf ? `<button data-undo-force title="Remove the last curve">undo</button><button data-clear-forces title="Remove every curve">clear</button>` : "") + `</div>`
       + `<div class="kkp-row"><span class="k">a new curve</span>${CURVE_KINDS.map(k => `<button data-kind="${k}" aria-pressed="${st.kind === k}" title="${esc(KIND_TIP[k])}">${KIND_LABEL[k]}</button>`).join("")}</div>`;
-    if (R) fo += R.names.map((g, n) => `<div class="kkp-row"><span class="k" title="${R.counts[n]} region(s)">${esc(g)}</span>${REGION_KINDS.map(k =>
+    if (R) fo += R.names.map((g, n) => `<div class="kkp-row"><span class="k" title="${esc(R.counts?.[n] ?? 0)} region(s)">${esc(g)}</span>${REGION_KINDS.map(k =>
       `<button data-region="${esc(g)}" data-val="${k}" aria-pressed="${(kinds[g] || "off") === k}" title="${esc(REGION_TIP[k])}">${KIND_LABEL[k]}</button>`).join("")}</div>`).join("");
     else fo += `<div class="kkp-row kkp-hint">connect regions (a kubakub regions node, or a mask): each group can attract, repel or curl</div>`;
     fo += range("force", "strength", 0, 3, 0.01, lk.force, "How strong the curves and regions act") + range("reach", "reach", 0.02, 1, 0.01, lk.reach, "How far from a curve, a region (or a tracked thing) it still acts (the light band around it)");
@@ -707,7 +712,7 @@ function cloudUI(node) {
       out.push(["tracks", "tracked things", `<div class="kkp-row"><span class="k">rings</span><button data-tog="tracks.marks" aria-pressed="${!!tl.marks}">${tl.marks ? "on" : "off"}</button></div>`
         + pills("tracks.lines", "lines", LINES, tl.lines)
         + (tl.lines === "within" ? range("tracks.distance", "closer than", 0.02, 1, 0.01, tl.distance) : "")
-        + `<div class="kkp-row"><span class="k">colour</span>${PALETTE.map(c => `<button class="sw" data-set="tracks.colour" data-val="${c}" style="background:${c}" aria-pressed="${tl.colour === c}"></button>`).join("")}<input type="color" data-in="tracks.colour" value="${tl.colour}"></div>`
+        + `<div class="kkp-row"><span class="k">colour</span>${PALETTE.map(c => `<button class="sw" data-set="tracks.colour" data-val="${c}" style="background:${c}" aria-pressed="${tl.colour === c}"></button>`).join("")}<input type="color" data-in="tracks.colour" value="${esc(tl.colour)}"></div>`
         + range("tracks.opacity", "opacity", 0, 1, 0.01, tl.opacity) + range("tracks.size", "ring size", 0.2, 5, 0.05, tl.size)]);
     }
     return out;

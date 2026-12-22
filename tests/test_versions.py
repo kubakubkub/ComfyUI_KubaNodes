@@ -350,6 +350,32 @@ def test_picks_folder():
         check("recipe survives the file", back == r and back["chain"] == [["A_v1", 0.8], ["B_v2", 0.5]]
               and "folded paper" in back["rules"], str(back))
 
+        # started with --disable-metadata: the recipe is in a .json beside the picture
+        side = os.path.join(out, "side")
+        os.makedirs(side)
+        small.save(os.path.join(side, "a.png"))
+        with open(os.path.join(side, "a.json"), "w", encoding="utf-8") as f:
+            json.dump({vs.RECIPE_KEY: r}, f)
+        check("recipe in a .json beside the picture", vs.read_recipe(os.path.join(side, "a.png")) == r
+              and [os.path.basename(p) for p in vs.pick_files(side)] == ["a.png"])
+        with open(os.path.join(side, "a.json"), "w", encoding="utf-8") as f:
+            f.write("[1, 2]")
+        check("another .json beside a picture is not a recipe", vs.read_recipe(os.path.join(side, "a.png")) is None)
+
+        # a picture can come from anyone: what is not a recipe is not used, a server is never contacted
+        odd = os.path.join(side, "odd.png")
+        for what, bad in (("a list", []), ("nothing", {}), ("rules that are no text", dict(r, rules=5)), ("a chain of numbers", dict(r, chain=[1])),
+                          ("a seed that is no number", dict(r, plan_seed="x")), ("a path that is no text", dict(r, reference=["a"])),
+                          ("a strength that is no number", dict(r, chain=[["A", None]]))):
+            save(odd, **{vs.RECIPE_KEY: json.dumps(bad)})
+            check(f"not a recipe: {what}", vs.read_recipe(odd) is None)
+        share = "//server/share/x.png"
+        for what, bad in (("style image", dict(r, reference=share)), ("starting image", dict(r, image=share)), ("LoRA", dict(r, chain=[[share, 1.0]]))):
+            save(odd, **{vs.RECIPE_KEY: json.dumps(bad)})
+            check(f"a {what} on a server is refused", raises(lambda: vs.read_recipe(odd), "network path"))
+        check("the files a recipe uses", vs.uses(dict(r, reference="a/b.png", image="input:1")) == "style image a/b.png, LoRA A_v1 at 0.8, "
+              "LoRA B_v2 at 0.5" and vs.uses(dict(r, chain=[], reference="", image="")) == "")
+
         # drafts written by Save Image: two runs after each other in output/drafts, counters 3-5 and 6-8
         def graph(seed, pick=""):
             return json.dumps({

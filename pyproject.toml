@@ -8,7 +8,7 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",   # built and tested on Windows 11 only
     "Environment :: GPU :: NVIDIA CUDA",
 ]
-dependencies = ["opencv-python-headless>=4.8"]    # keep in step with requirements.txt
+dependencies = ["opencv-python-headless>=4.8.1.78"]    # keep in step with requirements.txt
 
 [project.urls]
 Repository = "https://github.com/kubakubkub/ComfyUI_KubaNodes"

@@ -24,6 +24,7 @@ import folder_paths
 from comfy_api.latest import io
 
 from ...kubakub import meshalign as ma
+from ...kubakub import model_files
 from ...kubakub import optional
 from ...kubakub import save_paths as sp
 from ...kubakub.scene3d.bridge import clean_path
@@ -38,14 +39,14 @@ MAPS = (("metallicRoughnessTexture", "roughness_metal"), ("normalTexture", "norm
 def _load(path, what, name=NAME):
     """A model file as (trimesh scene, vertices [V, 3], faces [F, 3]) with every part where the file puts it. name: the
     node that asks (kubakub form height reads its model here too)."""
-    trimesh = optional.need("trimesh", name.replace("kubakub ", ""))
+    optional.need("trimesh", name.replace("kubakub ", ""))
     if not os.path.isfile(path):
         raise ValueError(f"{name}: {what} '{path}' is not a file.")
     ext = os.path.splitext(path)[1].lower()
     if ext not in READS:
         raise ValueError(f"{name}: {what} is a {ext or 'file without an ending'}; this node reads {', '.join(READS)}. "
                          "Export it from Blender or Houdini as .glb (or .obj) and give that file.")
-    scene = trimesh.load(path, force="scene", process=False)
+    scene = model_files.load(path, force="scene", process=False)
     parts = _parts(scene)
     if not parts:
         raise ValueError(f"{name}: {what} '{os.path.basename(path)}' holds no surface (no triangles).")
@@ -277,7 +278,7 @@ class KUBA_AlignModel(io.ComfyNode):
     def execute(cls, model=None, template=None, model_file="", template_file="", fit=ma.FITS[0], scale=ma.SCALES[0],
                 mirror=False, cut_the_back=True, save_name="aligned_model", points=40000, seed=0,
                 file_format=FORMATS[0]) -> io.NodeOutput:
-        notes, scene = [], None
+        notes, scene, _s = [], None, None
         mf_, tf_ = clean_path(model_file), clean_path(template_file)
         if model is None and not mf_ and template is None and not tf_:
             (tv, tfc), (mv, mfc) = _sample()
@@ -301,6 +302,7 @@ class KUBA_AlignModel(io.ComfyNode):
             else:
                 raise ValueError(f"{NAME}: the real model is missing. Connect it to 'template' or give its file in "
                                  "template_file (export it from Blender or Houdini as .glb).")
+        notes += [n for s in (scene, _s) for n in model_files.left_out(s)]
         scale = scale if scale in ma.SCALES else ma.SCALES[0]
         ext = file_format if file_format in FORMATS else FORMATS[0]
         fit = fit if fit in ma.FITS else ma.FITS[0]

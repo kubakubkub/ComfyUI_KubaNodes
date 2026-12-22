@@ -14,7 +14,7 @@
 # region_cache_mb = 4096      # region sampler results kept in memory (0 = off)
 # cond_cache_mb = 2048        # prompt encodings kept in memory (0 = off)
 # director_seq_cache = 2      # director sequence results kept (0 = off)
-# cache_folder =              # scene render / relight / walkthrough cache (empty = ComfyUI/user/kubakub_cache)
+# cache_folder =              # scene render / relight / walkthrough / tracker cache (empty = ComfyUI/user/kubakub_cache)
 # cache_gb = 20               # size cap of that cache
 # Blender:
 # blender =                   # path to blender.exe (empty = found in Program Files or on PATH)
@@ -29,4 +29,4 @@
 #                             # square and your own surroundings files work without it.
 # Files and folders (a workflow can come from anyone, so these are off until you switch them on):
 # save_anywhere = on          # save_folder inputs may name any folder on this computer (off = inside ComfyUI/output)
-# remote_paths = on           # with ComfyUI --listen: the director window may still read videos / images by path
+# remote_paths = on           # with --listen or behind a tunnel: the director window may still read videos / images by path

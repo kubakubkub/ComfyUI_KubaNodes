@@ -64,7 +64,7 @@ NO_LUT = "none"
 
 def lut_file(lut, lut_path=""):
     """The .cube a node means: the typed path wins over the list; '' = none chosen."""
-    path = save_paths.local((lut_path or "").strip().strip('"'))
+    path = save_paths.typed(lut_path)
     if path or not lut or lut == NO_LUT or lut.startswith("("):
         return path
     return next((os.path.join(d, lut) for d in lut_dirs() if os.path.isfile(os.path.join(d, lut))), lut)

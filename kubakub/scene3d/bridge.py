@@ -44,6 +44,23 @@ def _pack_settings():
 kst = _pack_settings()
 
 
+def _save_paths():
+    """kubakub/save_paths.py; loaded by path when this module is imported on its own."""
+    try:
+        from .. import save_paths
+        return save_paths
+    except ImportError:
+        import importlib.util
+        p = os.path.join(HERE, "..", "save_paths.py")
+        spec = importlib.util.spec_from_file_location("kubakub_save_paths", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+sp = _save_paths()
+
+
 def _in_comfy_folders(path) -> bool:
     """The path lies in a folder a request can put files into (ComfyUI's input, output, temp, user)."""
     try:
@@ -52,8 +69,7 @@ def _in_comfy_folders(path) -> bool:
                  folder_paths.get_user_directory()]
     except Exception:  # noqa: BLE001      no ComfyUI here (the tests)
         return False
-    real = os.path.normcase(os.path.realpath(path))
-    return any(real == r or real.startswith(r + os.sep) for r in (os.path.normcase(os.path.realpath(x)) for x in roots if x))
+    return any(sp.within(path, r) for r in roots if r)
 
 
 def _installed_blender(exe) -> bool:
@@ -61,7 +77,7 @@ def _installed_blender(exe) -> bool:
     kubakub.ini, or the one on PATH. Links are followed first."""
     real = os.path.normcase(os.path.realpath(exe))
     for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")) if os.name == "nt" else ():
-        if root and real.startswith(os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep):
+        if root and sp.within(real, root):
             return True
     own = kst.get("blender", "").strip().strip('"')
     if own and os.path.isdir(own):
@@ -75,7 +91,7 @@ def find_blender(explicit: str = "") -> str:
         if cand:
             if i == 0:          # typed into a node, so it can come from a stranger's workflow: only a local blender
                 name = os.path.basename(cand.replace("\\", "/").rstrip("/")).lower()
-                if cand.replace("/", "\\").startswith("\\\\"):
+                if sp.is_network(cand):
                     raise ValueError("blender_path: a network path is not started from a node. "
                                      "Set  blender = ...  in kubakub.ini [settings] instead.")
                 if not os.path.isabs(cand):
@@ -114,12 +130,7 @@ def find_blender(explicit: str = "") -> str:
 
 def clean_path(path: str) -> str:
     """A path as typed (quotes from 'Copy as path', %VAR%, ~) -> the file path the export uses."""
-    raw = (path or "").strip().strip('"').strip("'")
-    out = os.path.expandvars(os.path.expanduser(raw))
-    if out.replace("/", "\\").startswith("\\\\"):     # as save_paths.local (this file also runs on its own)
-        raise ValueError("a network path (\\\\server\\share) is not opened from a node. Give the share a drive letter "
-                         "in Windows (Map network drive) and use that path.")
-    return out
+    return sp.typed(path)
 
 
 def _file_stamps(obj, out):
@@ -441,12 +452,12 @@ def entries(root):
 
 def purge(root, cap_bytes, min_age_s=7200.0, stale_stage_s=6 * 3600.0, now=None):
     """
-    Remove the least recently used entries until the cache is under cap_bytes. Entries used in the last
+    Remove the least recently used entries until the cache (one folder, or several together) is under cap_bytes. Entries used in the last
     min_age_s stay (another queue or ComfyUI may be reading them). Staging leftovers of crashed runs go after
     stale_stage_s. -> (entries removed, bytes freed, bytes left).
     """
     now = time.time() if now is None else now
-    ents = entries(root)
+    ents = [e for r in ([root] if isinstance(root, str) else root) for e in entries(r)]
     total = sum(s for _, s, _ in ents)
     removed = freed = 0
     for p, s, t in sorted(ents, key=lambda e: e[2]):
@@ -476,10 +487,10 @@ _PURGE = {}                                       # cache root -> time of its la
 def maybe_purge(root, cap_bytes, every_s=600.0):
     """purge() in a background thread, at most once per every_s (after renders and at start)."""
     import threading
-    now = time.time()
-    if now - _PURGE.get(root, 0.0) < every_s or cap_bytes <= 0:
+    now, key = time.time(), root if isinstance(root, str) else tuple(root)
+    if now - _PURGE.get(key, 0.0) < every_s or cap_bytes <= 0:
         return None
-    _PURGE[root] = now
+    _PURGE[key] = now
 
     def run():
         try:

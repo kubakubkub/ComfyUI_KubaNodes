@@ -226,9 +226,7 @@ def _natural_key(name):
 
 def clean_folder_path(path: str) -> str:
     """Accept paths pasted from Explorer's 'Copy as path', which adds quotes."""
-    raw = (path or "").strip().strip('"').strip("'")
-    out = os.path.expandvars(os.path.expanduser(raw))
-    return save_paths.local(out)
+    return save_paths.typed(path)
 
 
 def list_mask_files(folder: str, recursive: bool = False):

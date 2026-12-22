@@ -35,6 +35,7 @@ import folder_paths
 
 from ...kubakub import library as lib
 from ...kubakub import master as ms
+from ...kubakub import save_paths
 
 log = logging.getLogger("KUBA.library")
 
@@ -83,16 +84,10 @@ def thumb(path: str, out: str, size: int = 320) -> bool:
     return False
 
 
-_FORWARDED = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "CF-Ray")
-
-
 def _local(request) -> bool:
-    """The request comes from this computer. A tunnel or proxy (cloudflared, as in the Colab notebook) also connects
-    from 127.0.0.1, so the address alone is not enough: no with --listen, and no when it was passed on."""
+    """The request comes from this computer (the one rule of the pack's routes, settings.from_this_computer)."""
     from ... import settings
-    if settings.reachable_from_outside() or any(h in request.headers for h in _FORWARDED):
-        return False
-    return (request.remote or "") in ("127.0.0.1", "::1", "localhost")
+    return settings.from_this_computer(request)
 
 
 def _shown(r, own: bool):
@@ -189,8 +184,8 @@ def _register_routes():
                 base = folder_paths.get_directory_by_type(str(f.get("type") or "output"))
                 if not base:
                     continue
-                p = os.path.realpath(os.path.join(base, str(f.get("subfolder") or ""), str(f.get("filename") or "")))
-                if lib.inside(p, base) and os.path.isfile(p):
+                p = save_paths.inside(base, os.path.join(str(f.get("subfolder") or ""), str(f.get("filename") or "")))
+                if p:
                     paths.append(p)
 
             def work():

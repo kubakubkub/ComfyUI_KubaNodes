@@ -671,7 +671,7 @@ class Timeline {
 }
 
 // ------------------------------------------------------------------------------------------------ panel
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtT = (t, fps) => `${t.toFixed(2)} s · frame ${Math.round(t * fps)}`;
 
 class Panel {

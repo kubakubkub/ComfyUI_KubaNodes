@@ -201,6 +201,38 @@ tail = media.decode(av, [15], info=dict(ai, frames=16))
 check("a run that starts past the end still returns a frame", 15 in tail and index_of(tail[15][5, 5]) == 9)
 
 # ------------------------------------------------------------------ proxies
+# ------------------------------------------------------------------ only the file itself, only real containers
+other = os.path.join(tmp, "other.mp4")
+subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-t", "1", "-i", "testsrc=s=64x64:r=10", "-pix_fmt", "yuv420p",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof", other], check=True)
+for what, base in (("another file of this computer", other.replace("\\", "/")), ("a file beside it", "other.mp4")):
+    fake = os.path.join(tmp, "clip.mp4")
+    with open(fake, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1S" '
+                'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="0" '
+                f'codecs="avc1.64000a" width="64" height="64" bandwidth="9999"><BaseURL>{base}</BaseURL></Representation></AdaptationSet>'
+                "</Period></MPD>")
+    try:
+        media.probe(fake)
+        check(f"a manifest named .mp4 does not open {what}", False)
+    except ValueError as e:
+        check(f"a manifest named .mp4 does not open {what}", "not a readable video" in str(e), str(e))
+for f_ in ("s.wav", "s.mp3", "s.ogg", "s.flac", "s.m4a", "s.aac", "s.opus"):
+    p_ = os.path.join(tmp, f_)
+    subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-t", "1", "-i", "sine", p_], check=True)
+    check(f"sound of a {f_[1:]} is read", abs(media.read_audio(p_, 0, 1.0)).max() > 0.05)
+for f_ in ("v.mkv", "v.webm", "v.avi", "v.wmv", "v.gif", "v.m4v", "v.mpg"):
+    p_ = os.path.join(tmp, f_)
+    subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-t", "1", "-i", "testsrc=s=64x32:r=25", p_], check=True)
+    check(f"a {f_[1:]} is read", media.probe(p_)["w"] == 64)
+raw = []                                                       # every ffmpeg call opens a clip through media.source()
+for top in ("nodes", "kubakub"):
+    for d_, _, fs_ in os.walk(os.path.join(os.path.dirname(HERE), top)):
+        for f_ in (x for x in fs_ if x.endswith(".py")):
+            with open(os.path.join(d_, f_), encoding="utf-8") as f:
+                raw += [f_] * f.read().count('"-i", path')
+check("clips are opened in one place", raw == ["media.py"], str(raw))
+
 p1 = media.make_proxy(mp4, os.path.join(tmp, "proxy_a"), width=32)
 p2 = media.make_proxy(mov, os.path.join(tmp, "proxy_b"), width=32)
 check("proxy: H.264 mp4 for opaque video", p1.endswith(".mp4") and os.path.getsize(p1) > 0 and media.probe(p1)["w"] == 32)

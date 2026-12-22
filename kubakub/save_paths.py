@@ -1,6 +1,11 @@
 """
 save_paths.py
 
+Which files a node or a route may touch: the one place for these rules.
+- typed(): a file or folder typed into a node (quotes, ~ and %VARIABLES% resolved, no network path)
+- inside(): a name that must stay in one of ComfyUI's folders (input, output, temp)
+- save_folder(): where a node may write
+
 Where a node may write when a workflow names the folder (save_folder and the like). A workflow can come from anyone,
 so a folder typed into a node stays inside ComfyUI's output folder unless the owner of the install allows more:
 
@@ -54,6 +59,40 @@ def local(path: str) -> str:
     return path
 
 
+def typed(value) -> str:
+    """A path as typed or pasted (quotes from 'Copy as path', ~, %VARIABLES%) -> the path to open. A ValueError for a
+    network path, also for one that only a variable turns into one."""
+    return local(os.path.expandvars(os.path.expanduser(str(value or "").strip().strip('"').strip("'").strip())))
+
+
+def _under(path: str, root: str) -> bool:
+    """path is root or below it, by the text of two absolute paths (nothing is opened)."""
+    a, b = os.path.normcase(os.path.normpath(path)), os.path.normcase(os.path.normpath(root))
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def within(path: str, root: str) -> bool:
+    """path is root or below it, links followed. For paths that are already known to be on this computer."""
+    return _under(os.path.realpath(path), os.path.realpath(root))
+
+
+def inside(base: str, name, exists: bool = True) -> str | None:
+    """The file `name` below the folder `base` (its real path), or None. The text decides first: a network path,
+    another drive or a '..' that climbs out is refused before Windows looks at it (looking is already enough to
+    contact a server); then links are followed and checked again. exists=False: a file that will be written."""
+    name = str(name or "").strip()
+    if not base or not name or "\0" in name:
+        return None
+    base = os.path.abspath(base)
+    path = os.path.normpath(os.path.join(base, name))
+    if not _under(path, base):
+        return None
+    path, base = os.path.realpath(path), os.path.realpath(base)
+    if path == base or not _under(path, base):
+        return None
+    return path if not exists or os.path.isfile(path) else None
+
+
 def save_folder(value: str, output_dir: str, what: str = "save_folder") -> str:
     """'' -> ''. A relative folder -> inside output_dir. An absolute folder, or one that climbs out with '..',
     only with save_anywhere = on; else a ValueError that says how to allow it."""
@@ -67,9 +106,7 @@ def save_folder(value: str, output_dir: str, what: str = "save_folder") -> str:
         full = os.path.realpath(p)
     else:
         full = os.path.realpath(os.path.join(base, p))
-    a, b = os.path.normcase(full), os.path.normcase(base)
-    inside = a == b or a.startswith(b + os.sep)
-    if not inside and not anywhere():
+    if not _under(full, base) and not anywhere():
         raise ValueError(f"{what}: '{value.strip()}' is outside ComfyUI's output folder.\n{HOW}")
     return full
 

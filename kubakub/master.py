@@ -16,6 +16,8 @@ import os
 import re
 import shutil
 
+from . import save_paths
+
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 AUDIO_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
@@ -147,11 +149,7 @@ def resolve(source: str, input_dir: str, output_dir: str) -> str | None:
     """'file:<name in input/>' or 'output:<name in output/>' -> the file (never outside those folders), or None."""
     source = str(source or "")
     base, name = (output_dir, source[7:]) if source.startswith("output:") else (input_dir, source[5:] if source.startswith("file:") else "")
-    if not name or not base:
-        return None
-    base = os.path.realpath(base)
-    path = os.path.realpath(os.path.join(base, name))
-    return path if path.startswith(base + os.sep) and os.path.isfile(path) else None
+    return save_paths.inside(base, name)
 
 
 def peaks(mono, sr: int, rate: int = WAVE_RATE) -> list[float]:

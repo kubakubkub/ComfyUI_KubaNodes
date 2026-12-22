@@ -24,10 +24,7 @@ log = logging.getLogger("KUBA.regions")
 CATEGORY = "kubakub/3d/from renders"
 
 
-def _clean(path):
-    raw = (path or "").strip().strip('"').strip("'")
-    out = os.path.expandvars(os.path.expanduser(raw))
-    return save_paths.local(out)
+_clean = save_paths.typed
 
 
 class KUBA_RenderPasses(io.ComfyNode):
@@ -131,11 +128,11 @@ class KUBA_RenderPasses(io.ComfyNode):
                              ui=ui.PreviewImage(beauty, cls=cls))
 
 
-def _from_outside():
-    """A request may not name a path: ComfyUI listens on the network and kubakub.ini does not allow it (the one
-    rule of the pack's routes, settings.route_paths_ok)."""
+def _from_outside(request):
+    """This request may not name a path: it does not come from this computer and kubakub.ini does not allow it (the
+    one rule of the pack's routes, settings.route_paths_ok)."""
     from ... import settings
-    return not settings.route_paths_ok()
+    return not settings.route_paths_ok(request)
 
 
 def _routes():
@@ -154,9 +151,9 @@ def _routes():
         try:
             body = await request.json()
             path, render = _clean(str(body.get("path") or "")), str(body.get("render") or "")
-            if path and _from_outside():
+            if path and _from_outside(request):
                 return web.json_response({"layers": [], "file": "", "note": "the layer list is off while ComfyUI "
-                                          "listens on the network (--listen); allow it with  remote_paths = on  in "
+                                          "is open to other computers (--listen, a tunnel); allow it with  remote_paths = on  in "
                                           "kubakub.ini [settings]. Typing the layer names works as it is."})
             return web.json_response(await asyncio.get_running_loop().run_in_executor(None, rp.layers_for, path, render))
         except Exception as e:  # noqa: BLE001

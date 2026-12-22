@@ -306,15 +306,35 @@ from kubapack.nodes.utils import nodes_library as nl  # noqa: E402
 
 
 class Request:
-    def __init__(self, remote, **headers):
+    def __init__(self, remote, host="127.0.0.1:8188", **headers):
         from multidict import CIMultiDict
         self.remote, self.headers = remote, CIMultiDict({k.replace("_", "-"): v for k, v in headers.items()})
+        if host:
+            self.headers["Host"] = host
 
 
 class FakeLibrary:
     def is_fixed(self, path):
         return path.startswith("output")
 
+
+share, isdir = r"\\server\share\renders", lib.os.path.isdir      # how a folder of a mapped drive is stored
+with tempfile.TemporaryDirectory() as d_:
+    L_ = lib.Library(os.path.join(d_, "l.db"), {})
+    lib.os.path.isdir = lambda p: p == share or isdir(p)
+    try:
+        try:
+            L_.add_root(share)
+            check("a server typed into the folder field is refused", False)
+        except ValueError as e:
+            check("a server typed into the folder field is refused", "drive letter" in str(e))
+        with L_.con:
+            L_.con.execute("INSERT INTO roots VALUES (?, 0)", (share,))
+        check("a stored folder of a mapped drive can be read again and taken out", L_.add_root(share) == share
+              and L_.remove_root(share) == 0 and L_.roots() == [])
+    finally:
+        lib.os.path.isdir = isdir
+        L_.close()
 
 keep, nl._library = nl._library, lambda: FakeLibrary()
 mine, added = {"path": "output/a.png", "name": "a.png"}, {"path": "private/b.png", "name": "b.png"}
@@ -333,6 +353,10 @@ try:
     check("another computer may not", not nl._local(Request("192.168.1.20")))
     check("a tunnel or proxy on this computer may not", not any(nl._local(Request("127.0.0.1", **{h: "203.0.113.9"}))
           for h in ("cf_connecting_ip", "X_Forwarded_For", "x_real_ip", "Forwarded", "CF_RAY")))
+    check("the page may be opened as localhost or by number, with or without a port", all(nl._local(Request(r, h)) for r, h in
+          (("127.0.0.1", "localhost"), ("127.0.0.1", "LOCALHOST:8188"), ("::1", "[::1]:8188"), ("::1", "[::1]"))))
+    check("a page under another name that points here may not", not any(nl._local(Request("127.0.0.1", h))
+          for h in ("pages.example.com", "pages.example.com:8188", "127.0.0.1.example.com", "localhost.example.com", "", None)))
     kst.reachable_from_outside = lambda: True
     check("with --listen nobody may, also not from 127.0.0.1", not nl._local(Request("127.0.0.1")))
 finally:

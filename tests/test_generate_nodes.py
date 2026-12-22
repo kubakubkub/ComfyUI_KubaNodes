@@ -415,6 +415,25 @@ def test_versions():
     check("versions final: a 'keep' region of the plan is the input image, not its scaled-up draft",
           torch.equal(images[0][wall], canvas[0][wall]) and float((images[0][win] - canvas[0][win]).abs().mean()) > 0.05)
 
+    # --disable-metadata: nothing in the picture, the recipe beside it, and a picks folder still knows its versions
+    from PIL import Image
+    before, nv.args.disable_metadata = nv.args.disable_metadata, True
+    try:
+        style = os.path.join(TMP, "style.png")
+        Image.new("RGB", (32, 32), (200, 90, 20)).save(style)
+        sheet += f"[reference]\n{style}\n"
+        drafts = run(save_folder="clean")[0][3]
+        files = sorted(os.listdir(drafts))
+        png = [f for f in files if f.endswith(".png")]
+        check("versions: --disable-metadata leaves the pictures empty", len(png) == 2 and len(files) == 4
+              and not any(Image.open(os.path.join(drafts, f)).info for f in png), str(files))
+        report = run("final", save_folder="", picks_folder=f'"{drafts}"')[0][2]
+        check("versions: the picks are known by the .json beside them", "do not say which version" not in report, report)
+        check("versions: the report names the files a pick was made with", f"style image {style}" in report, report)
+    finally:
+        nv.args.disable_metadata = before
+        sheet = sheet.split("[reference]")[0]
+
     try:                                        # the one reading of every 'which regions' input: a typo is an error
         run(save_folder="", only="nothing_*")
         check("versions: which regions that matches nothing is an error naming the regions", False)
