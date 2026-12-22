@@ -45,10 +45,20 @@ w, h = kf.h3_size(3200, 2160, 0.85)
 check("h3_size keeps the aspect on the grid", w % 32 == 0 and h % 32 == 0 and abs(w / h - 3200 / 2160) < 0.05
       and 0.75e6 < w * h < 0.95e6, f"{w}x{h}")
 
+many = [{"id": "long", "t_start": 0, "t_end": 6}, {"id": "in", "t_start": 1, "t_end": 2}, {"id": "next", "t_start": 5, "t_end": 8}]
+check("a long clip covers more than its neighbour: the third one starts after it",
+      [(x["id"], x["t_start"]) for x in kf.parse_clips({"timeline": {"clips": many}}, 10.0)] == [("long", 0.0), ("next", 6.0)])
+
 m = kf.frame_map(76, 3.0, kf.h3_length(3.0))             # 3 s at 25 fps: 76 sequence frames, 73 H3 frames used
 check("frame map: first / last at the anchors", m[0] == 0 and m[-1] == 72, str(m[-3:]))
 check("frame map monotonic", all(b >= a for a, b in zip(m, m[1:])))
 check("frame map 24 -> 24 fps is the identity", kf.frame_map(49, 2.0, kf.h3_length(2.0)) == list(range(49)))
+m = kf.frame_map(76, 3.0, kf.h3_length(3.0), whole=True)      # a keyframe clip: 73 frames are needed, H3 makes 73 or more
+check("frame map of a keyframe clip: ends on the model's last frame (the end picture)",
+      m[0] == 0 and m[-1] == kf.h3_length(3.0) - 1 and all(b >= a for a, b in zip(m, m[1:])), str(m[-3:]))
+s = kf.cut_sound(np.ones((2, 1000), np.float32), 100, 5.0, 0.1)
+check("a clip's sound ends with the clip, faded", s.shape == (2, 500) and s[0, 480] == 1 and s[0, -1] == 0
+      and kf.cut_sound(s, 100, 9.0) is s)
 
 base = np.zeros((2, 44100 * 4), np.float32)
 seg = np.ones((1, 32000), np.float32) * 0.5               # 1 s mono at 32 kHz
@@ -99,7 +109,10 @@ check("hidden: crossfade frames stay rendered", all(i not in hid for i in list(r
 ak = {"timeline": {"clips": [{"id": "c1", "t_start": 1.0, "t_end": 3.0}], "markers": [{"t": 2.0, "name": "peak", "anchor": True},
                                                                                      {"t": 2.4, "name": "beat only"}, {"t": 1.02, "anchor": True}]}}
 anc = kf.clip_anchors(ak["timeline"]["markers"], 25, 25, 75, kf.h3_length(2.0))
-check("anchors: only pinned markers inside the clip (not at its ends) -> (sequence, H3 frame)", anc == [(50, 24)], str(anc))
+check("anchors: only pinned markers inside the clip (not at its ends) -> (sequence, H3 frame)", anc == [(50, round((kf.h3_length(2.0) - 1) / 2))], str(anc))
+check("anchors sit where the same frame of the clip is taken from", all(
+    kf.frame_map(51, 2.0, kf.h3_length(2.0), whole=True)[ia - 25] == hf for ia, hf in kf.clip_anchors(
+        [{"t": 1 + 0.17 * i, "anchor": True} for i in range(1, 11)], 25, 25, 75, kf.h3_length(2.0))))
 check("hidden: a pinned frame is rendered (not skipped)", 50 not in kf.hidden_frames(ak, 100, 25) and 49 in kf.hidden_frames(ak, 100, 25))
 check("hidden: a reference clip hides nothing",
       kf.hidden_frames({"timeline": {"clips": [{"id": "c1", "t_start": 1.0, "t_end": 3.0, "mode": "reference"}]}}, 100, 25) == [])
@@ -129,8 +142,10 @@ class _Model:
 class _StubH3:
     """nk._H3Ops with no model: records (step, model name); results depend on the inputs."""
 
+    end = None
+
     def __init__(self):
-        self.calls = []
+        self.calls, self.refs, self.prompts = [], [], []
 
     def progress(self, n):
         return types.SimpleNamespace(update=lambda k: None)
@@ -144,11 +159,14 @@ class _StubH3:
 
     def keyframes_cond(self, clip, vae, prompt, W, H, length, first, last, guides):
         self.calls.append(("encode", clip.name))
+        self.prompts.append(prompt)
         return float(len(prompt)) + float(first.mean()) + float(last.mean()), {"length": length, "W": W, "H": H}
 
     def reference_cond(self, clip, vae, audio_vae, prompt, W, H, length, ref_images, ref_videos, ref_video_audios,
                        ref_audios):
         self.calls.append(("encode", clip.name))
+        self.refs.append(ref_images)
+        self.prompts.append(prompt)
         return float(len(prompt)), {"length": length, "W": W, "H": H}
 
     def sample(self, mdl, cond, latent, prof, seed):
@@ -158,7 +176,10 @@ class _StubH3:
 
     def decode_video(self, vae, res):
         self.calls.append(("decode_video", vae.name))
-        return torch.full((res["length"], res["H"] // 8, res["W"] // 8, 3), res["v"])
+        v = torch.full((res["length"], res["H"] // 8, res["W"] // 8, 3), res["v"])
+        if self.end is not None:                              # as the model does: the end picture on its very last frame
+            v[-1] = self.end
+        return v
 
     def decode_audio(self, audio_vae, res):
         self.calls.append(("decode_audio", audio_vae.name))
@@ -277,6 +298,27 @@ ops = _StubH3()
 adj = _h3(_doc(RA, KA), ops)
 check("adjacent reference > keyframes: two runs (the second after the first is pasted)",
       _blocks(ops.calls) == ["enhance", "encode", "sample", "decode_video", "decode_audio"] * 2, str(_blocks(ops.calls)))
+
+nk._CLIP_CACHE.clear()
+nk._PROMPT_CACHE.clear()
+ops = _StubH3()
+ops.end = 1.0
+r = _h3(_doc({"id": "e", "t_start": 0.4, "t_end": 1.4, "prompt": "on", "raw": False}, markers=[{"t": 0.9, "name": "peak"}]), ops,
+        crossfade=0, enhance=False, frames=torch.zeros(101, 48, 64, 3))
+made = (kf.h3_length(1.0) - 1) / 24
+check("keyframe clip: the frames before the end picture come from the end of what the model made",
+      kf.frame_map(26, 1.0, kf.h3_length(1.0), whole=True)[-2] >= kf.h3_length(1.0) - 3 and f"[{kf._t(made / 2)}-{kf._t(made)}] peak" in ops.prompts[0],
+      ops.prompts[0])
+check("... the report says that it plays faster, and its sound ends with it",
+      f"{made:.2f}x faster" in r.args[3] and float(r.args[2]["waveform"][0, :, int(1.41 * 44100):].abs().max()) == 0, r.args[3])
+nk._CLIP_CACHE.clear()
+ops = _StubH3()
+d = json.loads(_doc({**RC, "refs": ["layer:gone", "layer:b", "music"]}))
+d["layers"] = [{"id": "gone", "name": "old sketch", "source": "input:9"}, {"id": "b", "name": "blue tiles", "source": "input:0"}]
+r = _h3(json.dumps(d), ops, enhance=False, layer_images=torch.rand(1, 8, 8, 4))
+check("reference pictures keep their own names when one is missing, and the report says what is left out",
+      len(ops.refs[0]) == 1 and "<Picture 1> as the look of blue tiles" in ops.prompts[0] and "old sketch" not in ops.prompts[0]
+      and "'old sketch', left out" in r.args[3] and "music as reference needs a sound" in r.args[3], ops.prompts[0] + r.args[3])
 
 print()
 if failures:

@@ -186,11 +186,10 @@ def read_headers(path):
 
 
 def _undo_zip(data):
-    t = np.frombuffer(data, np.uint8).astype(np.int32)
+    t = np.frombuffer(data, np.uint8).copy()
     if t.size > 1:
-        t[1:] -= 128
-        t = np.cumsum(t) & 0xFF                                       # predictor: t[i] = t[i-1] + t[i] - 128
-    t = t.astype(np.uint8)
+        t[1:] -= 128                                                  # bytes that wrap round, as the format means it
+        t = np.add.accumulate(t, dtype=np.uint8)                      # predictor: t[i] = t[i-1] + t[i] - 128
     half = (t.size + 1) // 2
     out = np.empty_like(t)
     out[0::2] = t[:half]

@@ -422,6 +422,17 @@ class FaceFinder:
         self.mesh.close()
 
 
+def word_label(phrase, words):
+    """Which of the typed words a found phrase stands for: the same text first, then whole words, then a part of a word
+    (umbrellas -> umbrella); the longest word first, so 'woman' is never taken for 'man'."""
+    ph = phrase.strip()
+    if ph in words:
+        return ph
+    long = sorted(words, key=len, reverse=True)
+    return next((w for w in long if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", ph)),
+                next((w for w in long if w in ph), ph or words[0]))
+
+
 class DinoFinder:
     """Grounding DINO: things named by words ("umbrella . pigeon . head"), each word its own label. The text model
     (bert-base-uncased) is read from the Hugging Face cache folder on disk, never from the hub."""
@@ -477,7 +488,7 @@ class DinoFinder:
             boxes, logits, phrases = predict(self.model, x, self.caption, self.box_t, self.text_t, device=self.dev)
         out = []
         for (cx, cy, bw, bh), sc, ph in zip(boxes.cpu().numpy(), logits.cpu().numpy(), phrases):
-            label = next((w for w in self.words if w in ph), ph.strip() or self.words[0])
+            label = word_label(ph, self.words)
             out.append(Det("words", (float((cx - bw / 2) * W), float((cy - bh / 2) * H), float(bw * W), float(bh * H)), label, float(sc)))
         return out
 
@@ -526,7 +537,9 @@ class _NoJit:
         torch.jit.script = self.keep
 
 
-def _sam2_model(name, video):
+def sam2_model(name, video):
+    """(SAM 2.1 model, device) from models/sam2; video = the one that follows through a clip. The simulator pack uses it
+    too (tests/test_simulator_contract.py)."""
     import torch
     from sam2.build_sam import build_sam2, build_sam2_video_predictor
     path = model_path("sam2", name)
@@ -548,6 +561,9 @@ def _sam2_model(name, video):
     return m.eval(), dev
 
 
+_sam2_model = sam2_model                             # the name simulator versions up to 0.1.0 call
+
+
 def _mask_det(mask, kind, label):
     m = (mask > 0).astype(np.uint8)
     if m.sum() < 4:
@@ -563,7 +579,7 @@ def _mask_det(mask, kind, label):
 def sam2_motif(frames8, points, model_name, work_dir):
     """points [[t, x, y, positive, object] (x, y 0-1)] -> {t: [Det ...]} followed through all frames (both ways)."""
     import torch
-    pred, dev = _sam2_model(model_name, True)
+    pred, dev = sam2_model(model_name, True)
     shutil.rmtree(work_dir, ignore_errors=True)          # never the frames of an earlier run (other clip or analysis size)
     os.makedirs(work_dir, exist_ok=True)
     for i, f in enumerate(frames8):                      # the video predictor reads a folder of numbered JPEGs
@@ -593,7 +609,7 @@ class Sam2Outliner:
 
     def __init__(self, model_name):
         from sam2.sam2_image_predictor import SAM2ImagePredictor
-        m, self.dev = _sam2_model(model_name, False)
+        m, self.dev = sam2_model(model_name, False)
         with _NoJit():
             self.pred = SAM2ImagePredictor(m)
 
@@ -638,7 +654,8 @@ class _Live:
 
 def associate(per_frame: list[list[Det]], keep_lost=8, max_tracks=200) -> list[_Live]:
     """Detections per frame -> tracks (ids kept per kind). Hungarian matching on box overlap and centre distance,
-    the next position guessed from the speed; a track lost for more than keep_lost frames ends."""
+    the next position guessed from the speed; a track lost for more than keep_lost frames ends. Motifs are not matched:
+    SAM 2 says which is which, so each keeps its own track wherever it goes."""
     from scipy.optimize import linear_sum_assignment
     live, done, next_id = [], [], 1
     for t, dets in enumerate(per_frame):
@@ -646,14 +663,21 @@ def associate(per_frame: list[list[Det]], keep_lost=8, max_tracks=200) -> list[_
             cand = [L for L in live if L.kind == kind]
             ds = [d for d in dets if d.kind == kind]
             used_d = set()
-            if cand and ds:
+            if kind == "motif":
+                own = {L.label: L for L in cand}
+                for j, d in enumerate(ds):
+                    if d.label in own:
+                        own[d.label].dets[t] = d
+                        own[d.label].last = t
+                        used_d.add(j)
+            elif cand and ds:
                 C = np.full((len(cand), len(ds)), 9.0)
                 for i, L in enumerate(cand):
                     p = L.dets[L.last].box
                     gap = t - L.last
                     guess = (p[0] + L.vel[0] * gap, p[1] + L.vel[1] * gap, p[2], p[3])
                     for j, d in enumerate(ds):
-                        if L.label and d.label and L.label != d.label and kind != "motif":
+                        if L.label and d.label and L.label != d.label:
                             continue
                         ov = iou(guess, d.box)
                         cx, cy = guess[0] + guess[2] / 2, guess[1] + guess[3] / 2

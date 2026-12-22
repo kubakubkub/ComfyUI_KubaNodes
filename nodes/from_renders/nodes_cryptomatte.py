@@ -19,6 +19,7 @@ from ...kubakub import exr
 from ...kubakub import samples
 from ...kubakub.io_types import RegionsType
 from ...kubakub.types import Regions
+from .._shared import region_masks
 
 try:
     from ...kubakub import facade_core as fc
@@ -80,6 +81,9 @@ class KUBA_RegionsFromCryptomatte(io.ComfyNode):
                 io.Mask.Input("scope", optional=True,
                               tooltip="Pixels outside this mask are never part of a region (the size of the "
                                       "matrix, or of the render without one)."),
+                io.Boolean.Input("output_masks", default=True, optional=True, advanced=True,
+                                 tooltip="Off: 'region_masks' is a single empty mask, which saves RAM when only "
+                                         "the regions output is used."),
             ],
             outputs=[
                 RegionsType.Output("regions", tooltip="Label map + region table for the kubakub region nodes."),
@@ -101,7 +105,7 @@ class KUBA_RegionsFromCryptomatte(io.ComfyNode):
 
     @classmethod
     def execute(cls, file, layer, tag_layers, exclude, min_region_area, merge_small_regions,
-                matrix=None, scope=None) -> io.NodeOutput:
+                matrix=None, scope=None, output_masks=True) -> io.NodeOutput:
         t0 = time.perf_counter()
         path = fc.clean_folder_path(file)                 # quotes of Explorer's 'Copy as path', ~ and %VARS%
         sample = not path
@@ -151,13 +155,15 @@ class KUBA_RegionsFromCryptomatte(io.ComfyNode):
         regions = Regions.from_numpy(labels, atlas, sc)
         bg = matrix[0, ..., :3].cpu().float().numpy() if matrix is not None else render
         preview = torch.from_numpy(fc.render_preview(bg, labels, atlas))[None]
+        each, masks_note = region_masks(regions, output_masks)
         report = (f"{os.path.basename(path)} ({data['compression']}): layers {', '.join(lays)}; regions from {main}: "
                   f"{len(atlas['regions'])} objects in {len(atlas['groups'])} groups"
                   + (f"; tags from {', '.join(used_tags)}" if used_tags else "")
                   + "".join(f"; {n}" for n in atlas["notes"]) + f"; {time.perf_counter() - t0:.1f} s"
+                  + (f"\n{masks_note}" if masks_note else "")
                   + ("\n" + samples.note("cryptomatte EXR", "file") if sample else ""))
         log.info("[KUBA cryptomatte] %s", report)
-        return io.NodeOutput(regions, regions.masks(), json.dumps(atlas, indent=1), preview,
+        return io.NodeOutput(regions, each, json.dumps(atlas, indent=1), preview,
                              torch.from_numpy(np.ascontiguousarray(render))[None], report,
                              ui=ui.PreviewImage(preview, cls=cls))
 

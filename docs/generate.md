@@ -32,7 +32,7 @@ plan; kubakub region plan below is the same thing as written rules.
 | strategy | inpaint | inpaint: repainted in place. keep: left untouched (takes regions out of an earlier, wider prompt). frame_in_frame: a scene of its own, set into the region. |
 | denoise | 0.6 | How much the regions may change: 0.3 = a little, 1 = painted anew. |
 | seed | 0 | Another number = another result. In a chain the seed of the last node counts. |
-| more (advanced) | empty | Other settings for these regions, one `key = value` per line (`lora = name:0.8`, `animate = on`, `reference = material` ...): the keys of the table under kubakub region plan. |
+| more (advanced) | empty | Other settings for these regions, one `key = value` per line (`feather_px = 12`, `animate = on`, `reference = material` ...): the keys of the table under kubakub region plan. |
 | image (optional) | | Background of the preview. |
 
 Outputs: `plan` (into kubakub region sampler, or into the next kubakub region prompt), `which regions`
@@ -103,9 +103,7 @@ region's own, `{a|b|c}` one option chosen per region from `seed` (repeatable).
 | blend | on | include the region's borders in the seam pass |
 | reference | self | none, self, style (the crop plus the style image of kubakub versions, or of the region sampler's `style` input), material (the crop plus the region's shaders, see *Shaders as the material of a region*) |
 | material, change, finish | empty | shaders of kubakub shader as the region's material: `preset (controls) : blend : amount`, `+=` puts one on top. See *Shaders as the material of a region* |
-| lora | empty | `name:strength; ...` (per-region hook LoRA) |
 | region_mp | 0 | work MP for the region crop, 0 = backend default |
-| z | 0 | stacking for frame in frame |
 | fif_width, fif_height | 0 | frame in frame sub-generation size, 0 = from the region box |
 | fif_harmonize, fif_border_px | 0.35, 24 | frame in frame border pass |
 

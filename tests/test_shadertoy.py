@@ -145,7 +145,11 @@ check("save: my own preset can be saved again, and gets an about line", "mainIma
       and ns.shader_info("my smoke 2")["mine"] and ns.shader_info("my smoke 2")["type"] == "mine" and ns.shader_info("plasma", controls="scale = 3")["values"]["scale"] == 3.0
       and ns.shader_info("plasma")["text"] == st.preset_code("plasma") and ns.shader_info("", TOY)["text"] == "")
 _fp = ns.KUBA_Shader.fingerprint_inputs(preset="my smoke 2")
+from kubapack.nodes.shader import nodes_mix as nmx  # noqa: E402
+_mix = [nmx.KUBA_ShaderMix.fingerprint_inputs(shader_a="plasma", shader_b="my smoke 2", code_b=c) for c in ("", TOY)]
 st.save_preset("my smoke 2", TOY.replace("0.5", "0.25") if "0.5" in TOY else TOY + "\n// again")
+_mix2 = [nmx.KUBA_ShaderMix.fingerprint_inputs(shader_a="plasma", shader_b="my smoke 2", code_b=c) for c in ("", TOY)]
+check("shader mix: a preset saved again runs again too, one that is not used does not count", _mix[0] != _mix2[0] and _mix[1] == _mix2[1])
 check("a preset saved again under its name runs again (the node's fingerprint is its text)", _fp and ns.KUBA_Shader.fingerprint_inputs(preset="my smoke 2") != _fp
       and ns.KUBA_Shader.fingerprint_inputs(preset="plasma") == ns.KUBA_Shader.fingerprint_inputs(preset="plasma")
       and ns.KUBA_Shader.fingerprint_inputs(preset="plasma", code=TOY) == "" and ns.KUBA_Shader.fingerprint_inputs(preset="no such") == "")

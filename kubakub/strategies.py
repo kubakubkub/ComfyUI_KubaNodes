@@ -467,7 +467,7 @@ def run_plan(adapter, canvas: torch.Tensor, rp: RegionPlan, settings: SamplerSet
              check_interrupt: Callable[[], None] | None = None,
              use_cache: bool = True, change: torch.Tensor | None = None,
              material: torch.Tensor | None = None, upsampler=None, first_pass: float = 0.0,
-             regions_after: bool = True):
+             regions_after: bool = True, cache_used: set | None = None):
     """
     Run every region of the plan in plan order with its strategy: inpaint (S1)
     or frame_in_frame (S4); keep is skipped. Returns (canvas, changed_mask
@@ -478,6 +478,7 @@ def run_plan(adapter, canvas: torch.Tensor, rp: RegionPlan, settings: SamplerSet
     With use_cache (and an adapter with a model and vae) every region's result
     is kept across queues (region_cache.RESULTS): an unchanged region whose
     crop pixels are unchanged is pasted from the cache instead of sampled.
+    cache_used: one set shared by runs that belong together, so none pushes another's results out.
     upsampler (a CLIP that generates text, kubakub/upsampler.py): every painted region's prompt becomes a full
     instruction about its crop (and the style picture when its reference is style), before anything is encoded.
     first_pass > 0: the whole picture is edited once at this denoise from one instruction made of the plan's
@@ -497,7 +498,7 @@ def run_plan(adapter, canvas: torch.Tensor, rp: RegionPlan, settings: SamplerSet
             and (only is None or only(entries[i]))]
 
     region_mp = settings.region_mp or getattr(adapter, "default_region_mp", 1.0)
-    cache = rc.run_cache(adapter, use_cache)
+    cache = rc.run_cache(adapter, use_cache, cache_used)
     prefetches = bool(getattr(adapter, "prefetches", False))
 
     def crop_plan(e):

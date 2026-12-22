@@ -35,6 +35,7 @@ from ...kubakub import save_paths
 from ...kubakub import sam_prompts as sp
 from ...kubakub.io_types import RegionsType
 from ...kubakub.types import Regions
+from .._shared import region_masks
 
 log = logging.getLogger("KUBA.regions")
 
@@ -90,6 +91,9 @@ class KUBA_RegionsFromMasks(io.ComfyNode):
                 io.String.Input("tag_only_masks", default="", optional=True, advanced=True,
                                 placeholder="M_FLOOR_*",
                                 tooltip="Names of masks that only tag the regions they cover."),
+                io.Boolean.Input("output_masks", default=True, optional=True, advanced=True,
+                                 tooltip="Off: 'region_masks' is a single empty mask, which saves RAM when only "
+                                         "the regions output is used."),
             ],
             outputs=[
                 RegionsType.Output("regions", tooltip="Label map + region table for the kubakub region nodes."),
@@ -108,7 +112,8 @@ class KUBA_RegionsFromMasks(io.ComfyNode):
 
     @classmethod
     def execute(cls, masks, names, patch, min_region_area, merge_small_regions, base_regions=None,
-                matrix=None, scope=None, scope_masks="", split_masks="", tag_only_masks="") -> io.NodeOutput:
+                matrix=None, scope=None, scope_masks="", split_masks="", tag_only_masks="",
+                output_masks=True) -> io.NodeOutput:
         t0 = time.perf_counter()
         if masks.ndim == 2:
             masks = masks[None]
@@ -160,12 +165,14 @@ class KUBA_RegionsFromMasks(io.ComfyNode):
                  atlas["mode"], atlas["unassigned_px"], time.perf_counter() - t0)
         for note in atlas["notes"]:
             log.info("[KUBA regions]   %s", note)
+        each, masks_note = region_masks(regions, output_masks)
         report = "\n".join([
             f"{int(masks.shape[0])} masks -> {len(atlas['regions'])} regions in {len(atlas['groups'])} groups, "
-            f"{width}x{height}, {atlas['unassigned_px']} px without a region", *atlas["notes"]])
+            f"{width}x{height}, {atlas['unassigned_px']} px without a region", *atlas["notes"],
+            *([masks_note] if masks_note else [])])
         scope_out = regions.scope if regions.scope is not None else torch.ones((1, height, width))
 
-        return io.NodeOutput(regions, regions.masks(), json.dumps(atlas, indent=1), preview, report, scope_out,
+        return io.NodeOutput(regions, each, json.dumps(atlas, indent=1), preview, report, scope_out,
                              ui=ui.PreviewImage(preview, cls=cls))
 
 
@@ -197,13 +204,19 @@ def _pts_json(pts):
     return json.dumps([{"x": int(round(x)), "y": int(round(y))} for x, y in pts]) if pts else None
 
 
-def _detail(model, image, coarse, win, threshold, refine, box):
-    """Segment the box (x0, y0, x1, y1) again on the crop win at full resolution; paste back."""
+def _detail(model, image, coarse, win, threshold, refine, box, pos=(), neg=()):
+    """Segment the box (x0, y0, x1, y1) again on the crop win at full resolution; paste back. With 'not this' points in
+    the crop the clicked points are used instead of the box: SAM3 Detect takes a box and points as two objects, so a
+    point cannot take something away from a box."""
     x0, y0, x1, y1 = win
     crop = image[:, y0:y1, x0:x1, :]
     bx0, by0, bx1, by1 = box
-    masks, _ = _detect(model, crop, threshold=threshold, refine_iterations=refine,
-                       bboxes=[{"x": bx0 - x0, "y": by0 - y0, "width": bx1 - bx0, "height": by1 - by0}])
+    here = [[(x - x0, y - y0) for x, y in pts if x0 <= x < x1 and y0 <= y < y1] for pts in (pos, neg)]
+    if all(here):
+        ask = {"positive_coords": _pts_json(here[0]), "negative_coords": _pts_json(here[1])}
+    else:
+        ask = {"bboxes": [{"x": bx0 - x0, "y": by0 - y0, "width": bx1 - bx0, "height": by1 - by0}]}
+    masks, _ = _detect(model, crop, threshold=threshold, refine_iterations=refine, **ask)
     if masks.shape[0] == 0:
         return None
     m = (masks > 0.5).any(dim=0).numpy()
@@ -342,10 +355,11 @@ class KUBA_RegionsSAM3Masks(io.ComfyNode):
             how = "points" if len(grp) > 1 else f"point {int(grp[0][0])},{int(grp[0][1])}"
             if detail and m.any():
                 # A single click is ambiguous on a zoomed crop (one baluster or the whole
-                # balustrade), so the crop is prompted with the coarse mask's box instead.
+                # balustrade), so the crop is prompted with the coarse mask's box instead (not with
+                # negative points: see _detail).
                 bb = sp.mask_bbox(m)
                 win = sp.detail_window(bb, W, H)
-                fine = _detail(model, img, m, win, threshold, refine_iterations, box=bb) if win else None
+                fine = _detail(model, img, m, win, threshold, refine_iterations, box=bb, pos=grp, neg=neg) if win else None
                 if fine is not None:
                     fine = sp.parts_at(fine, grp)
                     ratio = fine.sum() / max(1, m.sum())

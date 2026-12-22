@@ -24,8 +24,7 @@ from ...kubakub import splat_sound as ss
 from ...kubakub import sound as so
 from ...kubakub.io_types import RegionsType, SoundType, SplatType
 from ...kubakub.sketch import hex_rgb
-from ..shader.nodes_shader import _ram_check
-from ..utils.nodes_compare import free_vram, temp_file
+from .._shared import free_vram, ram_check as _ram_check, temp_file
 
 log = logging.getLogger("KUBA.regions")
 
@@ -194,6 +193,7 @@ class KUBA_SplatFlight(io.ComfyNode):
                 own = sp.landed(own, land)
                 meta["views"] = sp.landed(meta["views"], land)
             notes.append(f"lands on the photo ({land}), lens {fov:.1f} degrees")
+        meta["land"] = {"asked": land_on_photo, "used": land}       # the live view settles its dream only when the film lands
         if (rec or saved) and motion != "ahead":
             notes.append(f"motion {motion}: not used, your {'recording' if rec else 'views'} are flown")
         if rec:

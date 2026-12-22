@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -70,6 +72,15 @@ def lut_file(lut, lut_path=""):
     return next((os.path.join(d, lut) for d in lut_dirs() if os.path.isfile(os.path.join(d, lut))), lut)
 
 
+def _lut_stamp(lut, lut_path=""):
+    """Path and time of the .cube a node means: one that was saved again under the same name is read again."""
+    path = lut_file(lut, lut_path)
+    try:
+        return f"{path}|{os.path.getmtime(path)}" if path else ""
+    except OSError:
+        return path
+
+
 def read_lut(path, node):
     if not os.path.isfile(path):
         raise ValueError(f"{node}: no .cube file '{path}'")
@@ -116,11 +127,7 @@ class KUBA_ColourMatch(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, lut=NO_LUT, lut_path="", **kw):
-        path = lut_file(lut, lut_path)                    # a .cube saved again under the same name is read again
-        try:
-            return f"{path}|{os.path.getmtime(path)}" if path else ""
-        except OSError:
-            return path
+        return _lut_stamp(lut, lut_path)
 
     @classmethod
     def execute(cls, images, reference=None, method="mkl", strength=1.0, save_lut="", mask=None, lut=NO_LUT,
@@ -176,6 +183,10 @@ class KUBA_ApplyLUT(io.ComfyNode):
             ],
             outputs=[io.Image.Output("images")],
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, lut="", lut_path="", **kw):
+        return _lut_stamp(lut, lut_path)
 
     @classmethod
     def execute(cls, images, lut, strength, lut_path="", mask=None) -> io.NodeOutput:
@@ -250,13 +261,24 @@ class KUBA_Retime(io.ComfyNode):
         t0 = time.perf_counter()
         fr = _frames(images)
         ts = pp.retime_times(len(fr), float(speed), int(frames))
+        # the flows of two frames serve all their in-betweens: made by the first that asks, gone after the last
+        left = Counter(int(np.floor(t)) for t in ts if 1e-6 < t % 1 < 1 - 1e-6)
+        got, locks = {}, {i: threading.Lock() for i in left}
+
+        def flows(i):
+            with locks[i]:
+                both = got.pop(i, None) or pp.pair_flows(fr[i], fr[i + 1])
+                left[i] -= 1
+                if left[i] > 0:
+                    got[i] = both
+            return both
 
         def one(k):
             t = float(ts[k])
             i = int(np.floor(t))
             if mode == "nearest" or i >= len(fr) - 1:
                 return fr[min(int(round(t)), len(fr) - 1)]
-            return pp.between(fr[i], fr[i + 1], t - i, mode)
+            return pp.between(fr[i], fr[i + 1], t - i, mode, flows=lambda: flows(i))
         out = _map(one, len(ts))
         log.info("[KUBA post] retime %d -> %d frames (%s), %.1f s", len(fr), len(ts), mode, time.perf_counter() - t0)
         play, seconds = pp.retime_fps(len(fr), len(ts), float(fps or 0.0), int(frames) > 0)

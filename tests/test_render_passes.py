@@ -177,6 +177,14 @@ with tempfile.TemporaryDirectory() as d:
 
 # one multilayer EXR: its layers are listed with a guessed role, picked with exr_layers, and read like single passes
 import struct  # noqa: E402
+for _n in (0, 1, 2, 3, 1001):                                   # the predictor of zip and rle EXRs, byte by byte as written down
+    _d = np.random.default_rng(_n).integers(0, 256, _n, np.uint8)
+    _t = [int(v) for v in _d]
+    for _i in range(1, _n):
+        _t[_i] = (_t[_i - 1] + _t[_i] - 128) % 256
+    _h, _w = (_n + 1) // 2, [0] * _n
+    _w[0::2], _w[1::2] = _t[:_h], _t[_h:]
+    check(f"exr predictor, {_n} bytes", exr._undo_zip(_d.tobytes()) == bytes(_w))
 
 with tempfile.TemporaryDirectory() as d:
     f32 = lambda v: np.full((H, W), v, np.float32)  # noqa: E731

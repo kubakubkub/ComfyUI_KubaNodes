@@ -62,6 +62,30 @@ def test_band():
     check("changed: only around the changed window", float(m[0, 60, 120]) == 0 and float(m[0, 60, 360]) > 0.9)
 
 
+def test_same_as_before():
+    """Grown masks and the band, made the quick way, are to the bit what the slow way gives."""
+    from kubakub import ops
+    F = torch.nn.functional
+    m = torch.rand((2, 61, 83), generator=torch.Generator().manual_seed(1))
+    m[m < 0.97] = 0
+    for r in (1, 4, 30, -1, -3):
+        k = 2 * abs(r) + 1
+        want = F.max_pool2d(m[:, None], k, 1, r)[:, 0] if r > 0 else -F.max_pool2d(-m[:, None], k, 1, -r)[:, 0]
+        check(f"dilate {r}: the same as one big window", torch.equal(ops.dilate(m, r), want)
+              and torch.equal(ops.dilate(m.double(), r), want.double()))
+    lab = (torch.arange(90)[:, None] // 31 * 3 + torch.arange(140)[None] // 47).int()
+    lab[40:52, 60:80] = -1
+    for px in (2, 16, 41):
+        half = max(1, px // 2)
+        cur = seams.border_pixels(lab)[0].float()[None]
+        acc = torch.zeros_like(cur)
+        for _ in range(half + 1):
+            acc += cur
+            cur = F.max_pool2d(cur[:, None], 3, 1, 1)[:, 0]
+        check(f"band of {px} px: the same as growing it step by step", torch.equal(seams.seam_mask(lab, px), acc / (half + 1) * (lab >= 0)[None]))
+    check("one region: no band", float(seams.seam_mask(torch.zeros((20, 30), dtype=torch.int32), 16).max()) == 0)
+
+
 def test_tiles():
     check("tile starts cover", seams.tile_starts(3840, 1024, 64) == [0, 939, 1877, 2816])
     check("tile larger than canvas", seams.tile_starts(500, 1024, 64) == [0])
@@ -87,7 +111,7 @@ def test_pass():
 
 
 if __name__ == "__main__":
-    for t in (test_band, test_tiles, test_pass):
+    for t in (test_band, test_same_as_before, test_tiles, test_pass):
         t()
     print()
     if failures:

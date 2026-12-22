@@ -105,6 +105,9 @@ try:
     os.utime(cube, (os.path.getmtime(cube) + 5, os.path.getmtime(cube) + 5))
     check("colour match: a .cube saved again is read again", npo.KUBA_ColourMatch.fingerprint_inputs(lut_path=cube) != stamp
           and npo.KUBA_ColourMatch.fingerprint_inputs() == "")
+    old = npo.KUBA_ApplyLUT.fingerprint_inputs(lut="", lut_path=cube)
+    os.utime(cube, (os.path.getmtime(cube) + 5, os.path.getmtime(cube) + 5))
+    check("apply lut: the same", old and npo.KUBA_ApplyLUT.fingerprint_inputs(lut="", lut_path=cube) != old and npo.KUBA_ApplyLUT.fingerprint_inputs() == "")
     saved = npo.KUBA_ColourMatch.execute(frames, None, "mkl", 1.0, "kk_test_invert", lut_path=cube).result[1]
     back = npo.KUBA_ColourMatch.execute(frames, lut_path=saved).result[0]
     os.remove(saved)
@@ -139,6 +142,18 @@ try:
     r = npo.KUBA_Retime.execute(frames, 0.5, 10, "nearest", fps=25.0).result
     check("retime by frame count: 5 -> 10 frames play at 50 fps, as long as before (0.2 s)",
           r[1] == 10 and abs(r[2] - 50.0) < 1e-9 and abs(r[3] - 0.2) < 1e-9, str(r[1:]))
+    made, flow_ = [], pp._flow
+    pp._flow = lambda a, b, *k: (made.append(1), flow_(a, b, *k))[1]
+    try:
+        r = npo.KUBA_Retime.execute(frames, 0.25, 0, "flow").result[0].numpy()
+        once = len(made)
+        ts = [float(t) for t in pp.retime_times(5, 0.25, 0)]
+        fr = [f.numpy() for f in frames]
+        want = [pp.between(fr[min(int(t), 3)], fr[min(int(t), 3) + 1], t - min(int(t), 3), "flow") for t in ts]
+    finally:
+        pp._flow = flow_
+    check("retime: the flows of two frames are made once for all their in-betweens, the frames are the same",
+          once == 8 and len(made) - once == 24 and np.array_equal(r, np.stack(want)), f"{once} flows, {len(ts)} frames")
     check("retime_fps: one frame keeps the fps", pp.retime_fps(1, 8, 25.0, True) == (25.0, 8 / 25.0))
 
     # --- burn in

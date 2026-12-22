@@ -3,7 +3,7 @@ ops.py
 
 Shared array helpers of Kuba Regions strategies: crop planning under the
 geometry contract, crop/paste with padding, mask morphology, feathering and
-colour matching. Pure torch, no ComfyUI imports (tests/test_ops.py).
+colour matching. Torch and OpenCV, no ComfyUI imports (tests/test_ops.py).
 
 Layout as in ComfyUI: IMAGE [B, H, W, C] float 0..1, MASK [B, H, W].
 """
@@ -14,6 +14,8 @@ import math
 from dataclasses import dataclass
 from fractions import Fraction
 
+import cv2
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -134,9 +136,16 @@ def dilate(m: torch.Tensor, r: int) -> torch.Tensor:
     if r == 0:
         return m
     k = 2 * abs(r) + 1
-    if r > 0:
-        return F.max_pool2d(m[:, None], k, stride=1, padding=abs(r))[:, 0]
-    return -F.max_pool2d(-m[:, None], k, stride=1, padding=abs(r))[:, 0]
+    if m.device.type == "cpu" and m.dtype == torch.float32:          # OpenCV: the time hardly grows with r
+        run = cv2.dilate if r > 0 else cv2.erode
+        out = np.empty(tuple(m.shape), np.float32)
+        for i, a in enumerate(m.numpy()):
+            out[i] = run(a, np.ones((k, k), np.uint8))
+        return torch.from_numpy(out)
+    x = m[:, None] if r > 0 else -m[:, None]
+    x = F.max_pool2d(x, (k, 1), stride=1, padding=(abs(r), 0))       # a square = its rows, then its columns
+    x = F.max_pool2d(x, (1, k), stride=1, padding=(0, abs(r)))[:, 0]
+    return x if r > 0 else -x
 
 
 def gaussian_blur(m: torch.Tensor, sigma: float) -> torch.Tensor:

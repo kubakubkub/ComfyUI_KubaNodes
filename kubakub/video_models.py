@@ -17,7 +17,6 @@ from __future__ import annotations
 import math
 import re
 
-FAMILIES = ("ltx", "ltxv", "h3")
 NAMES = {"ltx": "LTX 2.x", "ltxv": "LTX (video only)", "h3": "MiniMax H3"}
 SCHEDULES = ("auto", "fast (distilled / speed LoRA)", "full steps (dev / no speed LoRA)")
 MODEL_FILES = (".safetensors", ".gguf", ".sft", ".ckpt", ".pt", ".pth", ".bin")

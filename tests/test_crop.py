@@ -145,6 +145,11 @@ try:
           and out["fps"] == 24.0, json.dumps(out)[:200])
     folder = os.path.join(folder_paths.get_temp_directory(), out["b"]["subfolder"].replace("/", os.sep))
     check("compare: one JPEG per frame", sorted(os.listdir(folder)) == [f"{i:05d}.jpg" for i in range(12)])
+    big = torch.full((1, 1080, 1920, 3), 0.5)
+    dot = big.clone()
+    dot[0, 401:404, 803:805] = 1.0
+    a, b, c = (ncm.write_side(x, "a", None)["subfolder"] for x in (big, dot, big.clone()))
+    check("compare: a spot of 2 x 3 pixels is another picture, the same picture is not", a != b and a == c)
     out = ncm.KUBA_Compare.execute(frames, None, "difference", "full", 12.0).ui["kubakub_compare"][0]
     check("compare: a batch of frames alone, its fps", out["a"]["n"] == 3 and "b" not in out and out["fps"] == 12.0)
     try:
@@ -197,6 +202,7 @@ try:
                 "const ok = []; const d = dragBox([10, 10, 100, 50], 'se', 210, 60, 2, false, 8); ok.push(d[2] === 200 && d[3] === 100);\n"
                 "const c = dragBox([10, 10, 100, 50], 'w', 30, 0, null, true, 8); ok.push(c[0] === 30 && c[2] === 60);\n"
                 "ok.push(ratioName(1920, 1080) === '16:9' && ratioName(1080, 1350) === '4:5');\n"
+                "ok.push(usedRatio('free', [3, 2]) === 'picture' && usedRatio('', null) === 'free' && usedRatio('1:1', [3, 2]) === '1:1');\n"
                 "console.log(JSON.stringify(ok));\n")
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "crop.mjs")
@@ -211,7 +217,7 @@ try:
             py = [list(cr.pixel_box(tuple(b), Wc, Hc, r, s)) for b, Wc, Hc, r, s in cases]
             bad = [(c, a, b) for c, a, b in zip(cases, js, py) if a != b]
             check("the widget shows the pixels the node cuts (400 boxes)", not bad, str(bad[:3]))
-            check("the widget's drag: corner with a ratio, edge from the centre, ratio names", all(ok), str(ok))
+            check("the widget's drag: corner with a ratio, edge from the centre, ratio names, 'ratio of' shapes a free box", all(ok), str(ok))
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 

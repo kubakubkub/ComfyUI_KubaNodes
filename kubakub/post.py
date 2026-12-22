@@ -59,8 +59,9 @@ def colour_fit(src, ref, method="mkl"):
 
 def colour_apply(img, fit, strength=1.0):
     ma, m, mb = fit
-    out = (img.reshape(-1, 3).astype(np.float64) - ma) @ m.T + mb
-    out = np.clip(out.reshape(img.shape), 0, 1).astype(np.float32)
+    px = np.ascontiguousarray(img, np.float32).reshape(1, -1, 3)
+    out = cv2.transform(px, np.concatenate([m, (mb - m @ ma)[:, None]], 1)).reshape(img.shape)
+    out = np.clip(out, 0, 1)
     return img + (out - img) * float(strength) if strength < 1 else out
 
 
@@ -111,19 +112,11 @@ def apply_lut(img, lut, strength=1.0):
     if lut["dim"] == 1:
         out = np.stack([np.interp(x[..., c], np.arange(n), lut["table"][:, c]) for c in range(3)], -1)
     else:
-        i0 = np.minimum(np.floor(x).astype(np.int32), n - 2)
-        f = (x - i0).astype(np.float32)
-        r0, g0, b0 = i0[..., 0], i0[..., 1], i0[..., 2]
-        fr, fg, fb = f[..., :1], f[..., 1:2], f[..., 2:3]
-        T = lut["table"]
-
-        def at(db, dg, dr):
-            return T[b0 + db, g0 + dg, r0 + dr]
-        c00 = at(0, 0, 0) * (1 - fr) + at(0, 0, 1) * fr
-        c01 = at(0, 1, 0) * (1 - fr) + at(0, 1, 1) * fr
-        c10 = at(1, 0, 0) * (1 - fr) + at(1, 0, 1) * fr
-        c11 = at(1, 1, 0) * (1 - fr) + at(1, 1, 1) * fr
-        out = (c00 * (1 - fg) + c01 * fg) * (1 - fb) + (c10 * (1 - fg) + c11 * fg) * fb
+        import torch
+        table = torch.from_numpy(np.ascontiguousarray(lut["table"])).permute(3, 0, 1, 2)[None]          # colour, b, g, r
+        at = torch.from_numpy(np.ascontiguousarray(x / max(n - 1, 1) * 2 - 1, np.float32)).reshape(1, 1, 1, -1, 3)
+        out = torch.nn.functional.grid_sample(table, at, mode="bilinear", padding_mode="border", align_corners=True)
+        out = out.reshape(3, -1).T.reshape(x.shape).numpy()
     out = np.clip(out, 0, 1).astype(np.float32)
     return img + (out - img) * float(strength) if strength < 1 else out
 
@@ -204,8 +197,14 @@ def _flow(a, b, scale=0.5):
     return f
 
 
-def between(a, b, t, mode="flow"):
-    """The frame at t (0..1) between a and b: blend, or both warped along the optical flow and blended."""
+def pair_flows(a, b):
+    """The optical flow a -> b and b -> a: the same for every in-between of the two."""
+    return _flow(a, b), _flow(b, a)
+
+
+def between(a, b, t, mode="flow", flows=None):
+    """The frame at t (0..1) between a and b: blend, or both warped along the optical flow and blended.
+    flows(): gives their pair_flows() when the caller has them already."""
     if t <= 1e-6:
         return a
     if t >= 1 - 1e-6:
@@ -213,7 +212,7 @@ def between(a, b, t, mode="flow"):
     if mode == "blend":
         return (a * (1 - t) + b * t).astype(np.float32)
     h, w = a.shape[:2]
-    fab, fba = _flow(a, b), _flow(b, a)
+    fab, fba = flows() if flows is not None else pair_flows(a, b)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     wa = cv2.remap(a, xx - fab[..., 0] * t, yy - fab[..., 1] * t, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     wb = cv2.remap(b, xx - fba[..., 0] * (1 - t), yy - fba[..., 1] * (1 - t), cv2.INTER_LINEAR,

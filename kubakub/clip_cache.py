@@ -36,7 +36,7 @@ def digest(*parts):
         elif isinstance(p, (list, tuple)):
             h.update(digest(*p).encode())
         else:
-            h.update(repr(p).encode())
+            h.update(repr((type(p).__name__, p)).encode() + b"\0")    # 1, 23 is not 12, 3, and 1 is not "1"
     return h.hexdigest()
 
 

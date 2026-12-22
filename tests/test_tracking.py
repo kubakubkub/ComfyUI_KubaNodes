@@ -87,7 +87,48 @@ try:
     check("the gap is filled (30 boxes) and marked unseen", all(len(t["box"]) == 30 for t in built["tracks"])
           and any(t["seen"][12] == 0 for t in built["tracks"]))
 
+    def motif(x, n, y=50):
+        return tk.Det("motif", (float(x), float(y), 20.0, 20.0), f"motif {n}")
+    bounce = [[motif(10 + 9 * k, 1), motif(200 - 9 * k, 2)] for k in (t if t <= 10 else 20 - t for t in range(21))]
+    lives = tk.associate(bounce)
+    check("two motifs that meet and bounce back keep their own names", len(lives) == 2
+          and all(len(L.dets) == 21 and {d.label for d in L.dets.values()} == {L.label} for L in lives),
+          str([(L.label, [L.dets[t].label[-1] for t in sorted(L.dets)]) for L in lives]))
+    hidden = [([motif(50, 1)] if not 6 <= t <= 9 else []) + ([motif(50 + 3 * (t - 7), 2, 62)] if t >= 7 else []) for t in range(16)]
+    lives = tk.associate(hidden)
+    check("a motif hidden for some frames is not continued on the other one", sorted((L.label, len(L.dets)) for L in lives)
+          == [("motif 1", 12), ("motif 2", 9)], str([(L.label, sorted(L.dets)) for L in lives]))
+    lives = tk.associate([[motif(50, 1)] if t < 3 or t > 20 else [] for t in range(24)], keep_lost=8)
+    check("a motif gone for longer than keep_lost comes back as a new track", [len(L.dets) for L in lives] == [3, 3])
+    check("words: the longest word that fits names a find, not a part of it",
+          [tk.word_label(p, ["man", "woman", "car", "cart", "umbrella"]) for p in ("woman", "man", "a cart ", "man woman", "umbrellas", "dog", "")]
+          == ["woman", "man", "cart", "woman", "umbrella", "dog", "man"])
+
     # --- drawing ---------------------------------------------------------------------------------
+    small = {"W": 200, "H": 120, "n": 3, "fps": 25, "curves": {}, "tracks": [
+        {"id": 1, "kind": "motif", "label": "a", "t0": 0, "seen": [1] * 3, "colour": "#ffffff", "box": [[10 + 40 * k, 10, 30.5, 40] for k in range(3)],
+         "outline": {str(k): [[10 + 40 * k, 10], [40.5 + 40 * k, 12.3], [20 + 40 * k, 50]] for k in range(3)}},
+        {"id": 2, "kind": "motif", "label": "b", "t0": 0, "seen": [1] * 3, "colour": "#ffffff", "box": [[180, 100, 60, 60]] * 3},      # over the corner
+        {"id": 3, "kind": "motif", "label": "c", "t0": 0, "seen": [1] * 3, "colour": "#ffffff", "box": [[-90, 10, 30, 30]] * 3}]}     # off the picture
+    pic = np.random.default_rng(5).random((3, 120, 200, 3), dtype=np.float32)
+    boxes = np.zeros((120, 200), bool)
+    boxes[10:50, 90:121] = boxes[100:, 180:] = True
+    for typ, want in (("invert", 1 - pic[2]), ("freeze", None), ("pixels", None), ("reveal", pic[2])):
+        lk = td.look(json.dumps({"background": "black" if typ == "reveal" else "video", "marks": [], "connect": [], "inside": [{"type": typ, "shape": "box"}]}))
+        rgb, _ = td.render_frame(small, lk, 2, pic[2], lambda i: pic[i])
+        ground = np.zeros_like(pic[2]) if typ == "reveal" else pic[2]
+        ok = np.array_equal(rgb[~boxes], ground[~boxes]) and not np.allclose(rgb[10:50, 90:120], ground[10:50, 90:120])
+        ok = ok and (want is None or np.allclose(rgb[boxes], want[boxes], atol=1e-6))
+        ok = ok and (typ != "freeze" or np.array_equal(rgb[10:50, 90:120], pic[0][10:50, 10:40]))
+        check(f"inside '{typ}' changes the blobs' boxes and nothing else", ok)
+    lk = td.look(json.dumps({"background": "transparent", "marks": [], "connect": [], "inside": [{"type": "invert", "shape": "outline"}]}))
+    full = np.zeros((120, 200), np.uint8)
+    import cv2
+    cv2.fillPoly(full, [np.round(np.asarray(small["tracks"][0]["outline"]["2"]) * 4).astype(np.int32)], 255, cv2.LINE_AA, shift=2)
+    a = td.render_frame(small, lk, 2, pic[2], lambda i: pic[i])[1]
+    check("inside an outline: the same soft edge as drawn on the whole picture", np.array_equal(a[:95, :170], full[:95, :170].astype(np.float32) / 255))
+    now = {"W": 100, "H": 100, "tracks": [{"id": 1, "t0": 0, "box": [[10, 10, 5, 5], [10, 10, 5, 5], [80, 80, 5, 5]]}]}
+    check("'new for' 0: a thing's first frame is new, not 'moving'", [td.state_of(now["tracks"][0], t, {"new": 0}, 0.1)[0] for t in range(3)] == [0, 2, 1])
     d = tk.analyse(clip, 25, json.dumps({"motion": {"on": True}, "lights": {"on": True, "level": 0.9},
                                          "colour": {"on": True, "hex": "#f28a59", "tolerance": 0.2}})).to_dict()
     for name in td.PRESETS:
@@ -107,6 +148,25 @@ try:
     check("tree joins 5 points with 4 lines, hull = 4 corners", len(td.mst_edges(P)) == 4 and len(td.hull_idx(P)) == 4)
 
     # --- the nodes -------------------------------------------------------------------------------
+    keep, big = nt.LAST_BYTES, torch.zeros(2, 4, 4, 3)
+    nt._keep_last("s", big, 25)
+    nt.LAST_BYTES = 10
+    nt._keep_last("b", big, 25)
+    both = [nt._LAST[k][0]() is big for k in "sb"]
+    nt._LAST.pop("s")
+    del big
+    check("'try this frame' holds a short clip; a big one only while ComfyUI keeps it", both == [True, True] and nt._LAST.pop("b")[0]() is None)
+    nt.LAST_BYTES = keep
+    ram, order = nt._ram_check, []
+    nt._ram_check = lambda name, n, w, h, per: order.append(per) or (_ for _ in ()).throw(ValueError("too big"))
+    analyse_, tk.analyse = tk.analyse, lambda *a, **k: order.append("analysed")
+    try:
+        nt.KUBA_Tracker.execute(torch.zeros(2, 8, 8, 3), "", 25.0, depth=torch.zeros(2, 8, 8, 3))
+    except ValueError:
+        pass
+    nt._ram_check, tk.analyse = ram, analyse_
+    check("the RAM is checked before the clip is looked at, with the depth", order == [12], str(order))
+
     res = nt.KUBA_Tracker.execute(None, json.dumps({"lights": {"on": True, "level": 0.9}}), 25.0)
     tracks, found, near, frames, fps_out, report, depth_out, audio_out = res.result
     meta = res.ui["kubakub_track"][0]
@@ -247,7 +307,9 @@ try:
                                  ("hull", "", False), ("hub", "biggest", False), ("hub", "top right", False), ("chain", "", True),
                                  ("trail", "", False), ("corners", "", False), ("network", "", True)]]
         modes.append({"mode": "within", "distance": 0.4, "hub": "", "same_kind": False, "same_depth": 0.2})
-        py = {"states": [], "labels": [], "edges": [], "stamps": []}
+        py = {"states": [], "labels": [], "edges": [], "stamps": [], "new0": []}
+        for t in range(40):
+            py["new0"].append([(td.state_of(tr, t, {"new": 0}, 720 / 1080) or [None])[0] for tr in data["tracks"]])
         for t in range(0, 40, 3):
             items = td.visible(data, t, lk)
             py["states"].append([[e[0]["id"], e[1]] for e in items])
@@ -263,6 +325,7 @@ try:
                 "  out.edges.push(modes.map(c => connectEdges(c, items, data, lk, t).map(s => [...s[0].map(r3), ...s[1].map(r3)]))); }\n"
                 "out.stamps = data.tracks.map(tr => stampPoints(tr, 9, 720 / 1080).map(s => s.map(r3)));\n"
                 "out.spans = [[0.1, 0.6, 0], [0.25, 0.9, 0.3], [0, 1, 1]].map(([a, b, f]) => Array.from({length: 40}, (_, t) => r3(spanWeight({span: [a, b], span_fade: f}, t, data))));\n"
+                "out.new0 = Array.from({length: 40}, (_, t) => data.tracks.map(tr => (stateOf(tr, t, {new: 0}, 720 / 1080) || [null])[0]));\n"
                 "console.log(JSON.stringify(out));\n")
         with tempfile.TemporaryDirectory() as dd:
             path = os.path.join(dd, "track.mjs")
@@ -273,7 +336,7 @@ try:
             check("the preview's drawing logic runs (node)", False, run.stderr.strip()[-500:])
         else:
             js = json.loads(run.stdout.strip().splitlines()[-1])
-            for key in ("states", "labels", "stamps", "spans"):
+            for key in ("states", "labels", "stamps", "spans", "new0"):
                 diff = next(((x, y) for fj, fp in zip(js[key], py[key]) for x, y in zip(fj if isinstance(fj, list) else [fj], fp if isinstance(fp, list) else [fp]) if x != y), None)
                 check(f"preview = render: {key}", js[key] == py[key], f"first difference: {diff}")
             for mi, c in enumerate(modes):

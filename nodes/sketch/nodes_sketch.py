@@ -14,6 +14,7 @@ from comfy_api.latest import io, ui
 from ...kubakub import sketch as sk
 from ...kubakub.io_types import RegionsType
 from ...kubakub.types import Regions
+from .._shared import region_masks
 
 try:
     from ...kubakub import facade_core as fc
@@ -137,6 +138,9 @@ class KUBA_RegionsFromSketch(io.ComfyNode):
                 io.Mask.Input("scope", optional=True,
                               tooltip="Pixels outside this mask are never part of a region (the size of the "
                                       "matrix, or of the drawing without one)."),
+                io.Boolean.Input("output_masks", default=True, optional=True, advanced=True,
+                                 tooltip="Off: 'region_masks' is a single empty mask, which saves RAM when only "
+                                         "the regions output is used."),
             ],
             outputs=[
                 RegionsType.Output("regions", tooltip="Label map + region table for the kubakub region nodes."),
@@ -153,7 +157,7 @@ class KUBA_RegionsFromSketch(io.ComfyNode):
 
     @classmethod
     def execute(cls, drawing, gap_px, line_threshold, colour_names, outside, min_region_area, merge_small_regions,
-                line=None, matrix=None, scope=None) -> io.NodeOutput:
+                line=None, matrix=None, scope=None, output_masks=True) -> io.NodeOutput:
         import cv2
         t0 = time.perf_counter()
         d = drawing[0, ..., :3].cpu().float().numpy()
@@ -212,12 +216,13 @@ class KUBA_RegionsFromSketch(io.ComfyNode):
         regions = Regions.from_numpy(labels, atlas, scope_used)
         bg = matrix[0, ..., :3].cpu().float().numpy() if matrix is not None else d
         preview = _img(fc.render_preview(bg, labels, atlas))
+        each, masks_note = region_masks(regions, output_masks)
         report = "\n".join([
             f"{len(atlas['regions'])} regions in {len(atlas['groups'])} groups, {W}x{H}, {time.perf_counter() - t0:.1f} s",
             "named by colour: " + (", ".join(f"{k} {v}" for k, v in count.items()) or "none"),
-            *atlas["notes"]])
+            *atlas["notes"], *([masks_note] if masks_note else [])])
         log.info("[KUBA sketch] regions: %s", report.replace("\n", " | "))
-        return io.NodeOutput(regions, regions.masks(), json.dumps(atlas, indent=1), preview, report,
+        return io.NodeOutput(regions, each, json.dumps(atlas, indent=1), preview, report,
                              torch.from_numpy(closed.astype(np.float32))[None], ui=ui.PreviewImage(preview, cls=cls))
 
 

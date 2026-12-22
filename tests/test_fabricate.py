@@ -180,6 +180,11 @@ try:
           os.path.basename(named).startswith("prow_") and named.endswith(".obj"), named)
     stl = one.run(a, "kub_test/panel", 0.0, 1)[0]
     check("relief export: a panel is still an .stl", stl.endswith(".stl") and os.path.getsize(stl) > 84)
+    over = torch.zeros((1, 40, 60, 3))
+    over[..., 2] = 1.0
+    pic, _m, rep, _ok = rf.ReliefSafetyCheckKub().run(ramp, 2500.0, 25.0, 80.0, 150.0, over_image=over)
+    check("safety check: a picture of another size is fitted to the relief, and the report says so",
+          pic.shape[1:3] == (80, 120) and float(pic[0, 5, 5, 2]) == 1.0 and float(pic[0, 5, 5, 0]) == 0.0 and "60x40" in rep, rep)
     p_one = obj_verts(node.run(a, 90.0, "kub_test/prow", 0.0, 1)[0])
     check("prow: one field is still mirrored onto both wings", np.allclose(size(p_one["wing_0"]), size(p_one["wing_1"]), atol=1e-3))
 finally:

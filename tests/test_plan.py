@@ -199,6 +199,11 @@ def test_errors():
     expect_error("unknown key with hint", "[default]\ndenoize = 0.5", "did you mean 'denoise'")
     expect_error("bad strategy", "[default]\nstrategy = paint", "must be one of")
     expect_error("bad number", "[default]\ndenoise = lots", "line 2")
+    p = rp.resolve(TABLE, "[default]\nprompt = x\nlora = style:0.8\n[W_*]\nlora += b:1\nz = 2")
+    check("lora and z in an old plan still read, and the plan says that they do nothing",
+          any(n.startswith("line 3, 5: 'lora' does nothing") and "LoRA loader" in n for n in p["notes"])
+          and any("'z' does nothing" in n for n in p["notes"]) and "LoRA loader" in rp.report(p), str(p["notes"]))
+    check("no such note without them", not any("does nothing" in n for n in rp.resolve(TABLE, "[default]\nprompt = x\nz = 0")["notes"]))
     expect_error("missing region", "[region:99]\ndenoise = 0.5", "region 99 does not exist")
     expect_error("bad selector kind", "[floor:F1]\ndenoise = 0.5", "unknown selector kind")
     expect_error("unclosed header", "[default\ndenoise = 0.5", "missing its ']'")

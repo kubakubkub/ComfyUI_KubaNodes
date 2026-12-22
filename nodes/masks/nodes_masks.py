@@ -86,7 +86,7 @@ class KUBA_MaskField(io.ComfyNode):
                                         "ramp reaches. Empty = angle and centre_x / centre_y."),
             ],
             outputs=[
-                io.Mask.Output("field", tooltip="The grey ramp, 0 to 1 inside the regions, 0 outside."),
+                io.Mask.Output("field", tooltip="The grey ramp, 0 to 1 inside the regions (at least 0.0001 there), 0 outside."),
                 io.Mask.Output("mask", tooltip="1 on the regions the field covers. Connect it to 'mask' of kubakub mask animate."),
                 io.String.Output("report", tooltip="How many regions, the size, and what was used when nothing was connected."),
             ],
@@ -124,6 +124,7 @@ class KUBA_MaskField(io.ComfyNode):
         report = "\n".join([f"{n} regions, {lab.shape[1]}x{lab.shape[0]}, field = {field}"
                             + (f" ({per})" if field not in ("region order", "noise") else "")] + notes)
         log.info("[KUBA mask field] %s", report.replace("\n", "\n    "))
+        f[inside] = np.maximum(f[inside], 1e-4)               # only 0 = outside: a node that gets just the field knows the regions
         out = torch.from_numpy(f)[None]
         return io.NodeOutput(out, torch.from_numpy(inside.astype(np.float32))[None], report, ui=ui.PreviewMask(out, cls=cls))
 

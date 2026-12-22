@@ -39,6 +39,9 @@ m2 = pp.colour_apply(src, fit2)
 check("mean_std: channel means match", np.allclose(m2.reshape(-1, 3).mean(0), ref.reshape(-1, 3).mean(0), atol=0.01))
 check("strength 0 = unchanged", np.allclose(pp.colour_apply(src, fit, 0.0), src))
 
+slow = np.clip(((src.reshape(-1, 3).astype(np.float64) - fit[0]) @ fit[1].T + fit[2]).reshape(src.shape), 0, 1)
+check("colour_apply is exact to float32", np.abs(pp.colour_apply(src, fit) - slow).max() < 5e-7)
+
 # --- mask: a change only inside it
 half = np.zeros(src.shape[:2], np.float32)
 half[:, :80] = 1.0
@@ -103,6 +106,18 @@ check("flow in-between: the square moved halfway", abs(cx - 54.5) < 3, f"centre 
 bl = pp.between(seq[1], seq[2], 0.5, "blend")
 check("blend in-between: a cross-fade", np.isclose(bl[45, 35, 0], 0.5) and np.isclose(bl[45, 65, 0], 0.5)
       and np.isclose(bl[45, 55, 0], 1.0))
+
+both = pp.pair_flows(seq[1], seq[2])
+check("in-between with flows made before: the same frame", np.array_equal(mid, pp.between(seq[1], seq[2], 0.5, "flow", flows=lambda: both)))
+
+n, wide = 9, src * 1.3 - 0.15                                     # a look that is no straight line, and colours outside 0..1
+look = {"size": n, "dim": 3, "table": rng.random((n, n, n, 3)).astype(np.float32), "min": np.zeros(3, np.float32), "max": np.ones(3, np.float32)}
+x = np.clip(wide, 0, 1).astype(np.float64) * (n - 1)
+i0 = np.minimum(np.floor(x).astype(int), n - 2)
+want = sum((np.where(c, x - i0, 1 - (x - i0)).prod(-1))[..., None] * look["table"][i0[..., 2] + c[2], i0[..., 1] + c[1], i0[..., 0] + c[0]]
+           for c in np.ndindex(2, 2, 2))
+check("3D LUT: between the eight colours around each pixel", np.abs(pp.apply_lut(wide, look) - want).max() < 2e-6,
+      f"{np.abs(pp.apply_lut(wide, look) - want).max():.1e}")
 
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 big_seq = [np.roll(np.tile(seq[0], (4, 4, 1)), 7 * i, axis=1) for i in range(12)]

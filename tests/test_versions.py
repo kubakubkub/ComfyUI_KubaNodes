@@ -172,6 +172,16 @@ def test_references():
             Image.new("RGB", (64, 48), (200, 80, 20)).save(os.path.join(d, name))
         open(os.path.join(d, "notes.txt"), "w").close()
         one = os.path.join(d, "a_rust.jpg")
+        sheet = f"[reference]\nnone\nmy rust = {one}\n[image]\n{os.path.join(d, 'b_marble.png')}"
+        was = vs.files_stamp(sheet)
+        os.utime(one, (5, 5))
+        ref_new = vs.files_stamp(sheet)
+        with_picks = vs.files_stamp(sheet, d)
+        os.utime(os.path.join(d, "b_marble.png"), (5, 5))
+        check("files_stamp: a picture named in the sheet, or a new draft in the picks folder, is seen",
+              was != ref_new and "b_marble.png" in was and with_picks != vs.files_stamp(sheet, d) and with_picks.count("a_rust.jpg") == 2, was)
+        check("files_stamp: no files, a broken sheet or a missing folder: nothing to stamp, no error",
+              vs.files_stamp("red\nblue") == vs.files_stamp("[lora]\nx : strong") == vs.files_stamp("", os.path.join(d, "none")) == "")
         v, axes, _ = vs.build(f"[reference]\nnone\n{d}\nmy rust = {one}", "rotate", input_references=2)
         refs = axes[0].options
         check("folder = every image, sorted; file; inputs", [o.label for o in refs]

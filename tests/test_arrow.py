@@ -81,14 +81,14 @@ check("field: other kinds and an arrow without a length are as before", np.array
 
 # ---- the mask field node
 out = nm.KUBA_MaskField.execute(mask=torch.ones((1, 101, 201)), field="direction", per="all together", vector="0.25, 0.5, 0.75, 0.5").result
-check("mask field node: the arrow is used and the report says so", abs(float(out[0][0, 50, 50])) < 1e-6 and abs(float(out[0][0, 50, 150]) - 1) < 1e-6
+check("mask field node: the arrow is used and the report says so", abs(float(out[0][0, 50, 50]) - 1e-4) < 1e-6 and abs(float(out[0][0, 50, 150]) - 1) < 1e-6
       and "the drawn arrow is used" in out[2], out[2])
 out = nm.KUBA_MaskField.execute(mask=torch.ones((1, 40, 80)), field="noise", vector="0.25, 0.5, 0.75, 0.5").result
 check("mask field node: a field that has no direction says that the arrow is not used", "not used by field = noise" in out[2], out[2])
 check("mask field node: a wrong text is an error that says what to type", "four numbers" in raises(lambda: nm.KUBA_MaskField.execute(mask=torch.ones((1, 8, 8)), vector="left")))
 same = nm.KUBA_MaskField.execute(mask=torch.ones((1, 40, 80)), field="direction", per="all together", angle=20.0).result[0]
 old = mf.field(np.zeros((40, 80), np.int32), 1, "direction", "all together", 20.0)[0]
-check("mask field node: without an arrow nothing changes", np.array_equal(same[0].numpy(), old))
+check("mask field node: without an arrow nothing changes", np.array_equal(same[0].numpy(), np.maximum(old, np.float32(1e-4))))   # the node: 0 is only outside
 
 # ---- what a shader gets
 check("shader uniforms: y counts from the bottom", sr.vector_values((0.2, 0.9, 0.7, 0.1)) == {"kAx": 0.2, "kAy": 1.0 - 0.9, "kBx": 0.7, "kBy": 1.0 - 0.1, "kVector": 1.0, "kVecField": 1.0}

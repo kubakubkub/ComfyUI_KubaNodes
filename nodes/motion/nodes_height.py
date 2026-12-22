@@ -24,7 +24,7 @@ from ...kubakub import heightanim as ha
 from ...kubakub import maskfields as mf
 from ...kubakub import sound as so
 from ...kubakub.io_types import SoundType
-from ..shader.nodes_shader import _built_in_beat, _preview, _ram_check
+from .._shared import built_in_beat as _built_in_beat, preview as _preview, ram_check as _ram_check
 
 log = logging.getLogger("KUBA.motion")
 NAME = "kubakub height animate"

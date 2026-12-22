@@ -26,7 +26,7 @@ from comfy_extras import nodes_moge as nmg
 from ...kubakub import splat as sp
 from ...kubakub import splat_grow as sg
 from ...kubakub.io_types import SplatType
-from ..utils.nodes_compare import free_vram
+from .._shared import free_vram
 from .nodes_splat import splats_of
 
 log = logging.getLogger("KUBA.regions")

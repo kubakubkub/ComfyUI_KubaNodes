@@ -3,7 +3,7 @@ seams.py
 
 The seam pass of Kuba Regions: a soft band
 along the region borders that changed, sampled tile by tile at full resolution
-with a low denoise, so neighbouring regions grow together. Pure torch, no
+with a low denoise, so neighbouring regions grow together. Torch and OpenCV, no
 ComfyUI imports except in differential_diffusion_patch (tests/test_seams.py).
 """
 
@@ -14,6 +14,8 @@ import math
 import time
 from dataclasses import dataclass
 
+import cv2
+import numpy as np
 import torch
 
 from . import ops
@@ -69,13 +71,12 @@ def seam_mask(labels: torch.Tensor, seam_px: int, changed: torch.Tensor | None =
         near = ops.dilate((changed[:1] > 0.01).float(), 2)[0] > 0
         border &= near
     half = max(1, seam_px // 2)
-    # linear falloff with the distance to the border: 1 on it, 0 at half + 1
-    cur = border.float()[None]
-    acc = torch.zeros_like(cur)
-    for _ in range(half + 1):
-        acc += cur
-        cur = ops.dilate(cur, 1)
-    soft = acc / (half + 1)
+    # linear falloff with the distance to the border (diagonal steps count as one): 1 on it, 0 at half + 1
+    if bool(border.any()):
+        far = cv2.distanceTransform((~border).cpu().numpy().astype(np.uint8), cv2.DIST_C, 3)
+        soft = ((half + 1 - torch.from_numpy(far).to(border.device)).clamp_min(0) / (half + 1))[None]
+    else:
+        soft = torch.zeros((1, *border.shape))
     if keep is not None and bool(keep.any()):
         k = keep[lab.clamp_min(0).long()] & (lab >= 0)
         soft = soft * (~k).float()[None]

@@ -162,6 +162,8 @@ Per clip: from / to, type, prompt (what happens), sound, raw, on. Project-wide: 
 show as bars on the ruler (orange = keyframes, lavender = reference); click one to edit it.
 - **keyframes** (H3 fl2va or any LTX on `model`): the frames at the clip's start and end are the first and last frame;
   the model animates the way between them. Joined into the sequence with a short crossfade (crossfade frames).
+  A model's lengths come in steps (H3 17k + 5 frames), so it may make a little more than the clip needs: all of it is
+  used, so the clip plays a little faster and really ends on your end frame (the report says how much).
 - **reference** (H3 ref2va on `model_ref`; an LTX there makes a first-frame clip): references instead of anchors - the sequence stretch itself (reference video with
   its sound: keeps the layout, e.g. light lines that follow the real cornices), the timeline music, director layers.
 The node **kubakub keyframe clips** after **kubakub director sequence** renders them: frames / fps / audio from the

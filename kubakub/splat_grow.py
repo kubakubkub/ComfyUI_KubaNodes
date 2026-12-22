@@ -55,10 +55,6 @@ class Photo:
         """The vertical field of view in degrees (the renderer's)."""
         return math.degrees(2 * math.atan(0.5 / self.K[1]))
 
-    @property
-    def f_px(self):
-        return self.h / 2 / math.tan(math.radians(self.fov) / 2)
-
     # the grown views: as wide as a film frame, a little wider than the flight sees (multiples of 16 for the model)
     @property
     def vfov(self):
@@ -143,12 +139,6 @@ def squash(g, mask):
     out["scale"][idx] = torch.from_numpy(np.sqrt(l2.clip(min=1e-24))).to(out["scale"].dtype)
     out["rot"][idx] = torch.from_numpy(Rotation.from_matrix(V).as_quat()[:, [3, 0, 1, 2]]).to(out["rot"].dtype)
     return out
-
-
-def sharpness(img):
-    """Mean absolute Laplacian of a picture (h, w, 3) 0..1: higher = more fine detail."""
-    g = cv2.cvtColor((np.clip(img, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
-    return float(np.abs(cv2.Laplacian(g, cv2.CV_32F)).mean())
 
 
 # ------------------------------------------------------------------------------------------ one grow step
@@ -828,8 +818,6 @@ def grow_step(g, n, photo, cam, fill, raw, hole, dep, depth_of, recs, dev, steps
 
 # ------------------------------------------------------------------------------------------ where to grow
 
-STEP_TURN = 12.5       # degrees of turn per grow step at most
-STEP_WAY = 0.15        # way per grow step at most, in parts of the middle distance
 MOVES = {"ahead": 0.5, "wiggle": 0.1, "turn": 30.0, "orbit": 20.0, "rise": 0.3}   # at 'how far' 1
 
 
@@ -863,16 +851,6 @@ def grow_views(start, motion, reach, far=1.0):
 def flight_cameras(views, middle):
     """The flight as DENSE + 1 cameras, its start first."""
     return sp.path(views, DENSE + 1, "linear", middle, 1.0)
-
-
-def grow_cameras(views, middle, most=8):
-    """Cameras along the flight, close enough that each sees a fair part of what the one before saw."""
-    turn = way = 0.0
-    for a, b in zip(views, views[1:]):
-        turn += math.hypot(b["yaw"] - a["yaw"], b["pitch"] - a["pitch"])
-        way += float(np.linalg.norm(np.subtract(b["p"], a["p"])))
-    n = int(min(most, max(1, math.ceil(max(turn / STEP_TURN, way / (STEP_WAY * middle))))))
-    return sp.path(views, n + 1, "linear", middle, 1.0)[1:]
 
 
 TRIGGER = 0.2          # a frame of the flight with more hole than this is painted next

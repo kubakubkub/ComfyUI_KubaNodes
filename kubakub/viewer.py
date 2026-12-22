@@ -282,9 +282,6 @@ def place_media(canvas: np.ndarray, media: np.ndarray, quad, clip: np.ndarray) -
     return out
 
 
-SOURCES = ("generate", "media", "world")
-
-
 def pick_media(key: str, media: list, names: list, counter: list):
     """Media by name (file stem, case-insensitive), by index, or the next one in turn."""
     if not media:
