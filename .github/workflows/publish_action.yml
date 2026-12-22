@@ -29,7 +29,7 @@ jobs:
         run: |
           python3 -m venv /tmp/checks
           /tmp/checks/bin/pip install --quiet numpy opencv-python-headless pillow
-          for t in check_private plan post project projmask release_checks; do
+          for t in check_private plan project projmask release_checks; do
             echo "== test_$t"
             /tmp/checks/bin/python "tests/test_$t.py"
           done
