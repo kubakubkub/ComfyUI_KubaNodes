@@ -194,6 +194,7 @@ class KUBA_SplatFlight(io.ComfyNode):
                 own = sp.landed(own, land)
                 meta["views"] = sp.landed(meta["views"], land)
             notes.append(f"lands on the photo ({land}), lens {fov:.1f} degrees")
+        meta["land"] = {"asked": land_on_photo, "used": land}       # the live view settles its dream only when the film lands
         if (rec or saved) and motion != "ahead":
             notes.append(f"motion {motion}: not used, your {'recording' if rec else 'views'} are flown")
         if rec:

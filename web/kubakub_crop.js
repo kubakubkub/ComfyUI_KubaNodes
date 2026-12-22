@@ -36,6 +36,7 @@ export function ratioValue(name, W, H, of) {
   const m = name.match(/^([\d.]+):([\d.]+)$/);
   return m && +m[1] > 0 && +m[2] > 0 ? +m[1] / +m[2] : null;
 }
+export const usedRatio = (name, of) => (name || "free") === "free" ? (of ? "picture" : "free") : name;   // = nodes_crop.py: a connected 'ratio of' always shapes the box
 export function fitRatio(x, y, w, h, r) {          // the largest box of ratio r inside, same centre
   if (!r || w <= 0 || h <= 0) return [x, y, w, h];
   if (w / h > r) { const nw = h * r; return [x + (w - nw) / 2, y, nw, h]; }
@@ -171,7 +172,7 @@ function build(node) {
     }
     return st.img ? s : null;
   }
-  const curRatio = (W, H) => ratioValue(get("ratio"), W, H, ratioOf());
+  const curRatio = (W, H) => ratioValue(usedRatio(get("ratio"), ratioOf()), W, H, ratioOf());
 
   // ---- view: the picture and the box (+ room around it to drag past the edge), fitted to the stage
   function viewOf(W, H, b) {
@@ -260,7 +261,7 @@ function build(node) {
   // ---- pills
   let pillKey = "";
   function renderPills(s) {
-    const of = ratioOf(), ratio = get("ratio") || "free", size = get("size") || "as cut", fill = get("fill") || "edge", safe = get("model_safe") !== false;
+    const of = ratioOf(), ratio = usedRatio(get("ratio"), of), size = get("size") || "as cut", fill = get("fill") || "edge", safe = get("model_safe") !== false;
     const key = [ratio, size, fill, safe, !!of].join("|"); if (key === pillKey) return; pillKey = key;
     const row = (n, html) => { const r = el.querySelector(`[data-row=${n}]`); r.innerHTML = r.firstElementChild.outerHTML + html; };
     const shown = RATIOS.filter(n => n !== "picture" || of);

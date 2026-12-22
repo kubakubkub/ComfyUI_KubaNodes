@@ -64,6 +64,12 @@ def test_crop_plan():
     edge[2100:2160, 3700:3840] = True                         # at the corner: the box is shifted inside
     (x0, y0, x1, y1), _ = vd.crop_plan(edge)
     assert 0 <= x0 and x1 <= 3840 and 0 <= y0 and y1 <= 2160
+    for W, H, px in ((10800, 1080, 450_000), (3840, 2160, 200_000), (3840, 2160, 450_000), (1080, 10800, 450_000)):
+        full = np.zeros((H, W), bool)
+        full[2:-2, 2:-2] = True                               # nearly the whole picture: nothing of it may be left still
+        box, (fw, fh) = vd.crop_plan(full, target_px=px)
+        assert box == (0, 0, W, H), (W, H, box)
+        assert fw % 32 == 0 and fh % 32 == 0 and abs(fw / fh / (W / H) - 1) < 0.06 and fw * fh < 1.25 * px, (fw, fh)
     return f"floor 1 -> {w1}x{h1} from {x1 - x0}x{y1 - y0} px"
 
 
@@ -481,6 +487,7 @@ def test_cache_limits():
     assert cc.digest(torch.ones(3)) == cc.digest(torch.ones(3)) != cc.digest(torch.ones(3, dtype=torch.float16))
     assert cc.digest(np.ones((2, 3))) != cc.digest(np.ones((3, 2))), "shape is part of the key"
     assert cc.digest(torch.ones(2, dtype=torch.bool)) != cc.digest(torch.zeros(2, dtype=torch.bool))
+    assert cc.digest(1, 23) != cc.digest(12, 3) and cc.digest(1) != cc.digest("1") and cc.digest(1, 23) == cc.digest(1, 23)
     return "count and byte caps, weak model identity, content digest"
 
 

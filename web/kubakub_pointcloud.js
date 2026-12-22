@@ -326,6 +326,7 @@ function gridPlaces(gw, gh, jitter) {
   for (let i = 0; i < n; i++) [u[i], v[i]] = gridUV(i, gw, gh, jitter);
   return (uvGrid = { key, u, v });
 }
+export const fieldFrame = (m, f) => Math.min(m.mode === "video" && m.field.n <= m.n ? f % m.n : f, m.field.n - 1);   // = nodes_pointcloud.py: the field starts again with a looped video
 function pointLum(img, gw, gh, jitter) {
   const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
   const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0);
@@ -444,7 +445,7 @@ function cloudUI(node) {
       }
     }
     let hasField = 0;
-    if (m.field) { const fi = frames.img(m.field, Math.min(st.f, m.field.n - 1)); if (fi) { cloud.put("uField", fi, m.field.subfolder + Math.min(st.f, m.field.n - 1)); hasField = 1; } }
+    if (m.field) { const j = fieldFrame(m, st.f), fi = frames.img(m.field, j); if (fi) { cloud.put("uField", fi, m.field.subfolder + j); hasField = 1; } }
     if (m.mode === "video" && m.n > 1) for (let j = 1; j <= 8; j++) { frames.img(m.colour, (src + j) % m.n); frames.img(m.depth, (src + j) % m.n); }
     if (st.rec && st.playing) st.rec.keys.push([nOut() > 1 ? st.f / (nOut() - 1) : 0, ...CAM_KEYS.map(k2 => round(st.free[k2]))]);
     const cam = st.drawing ? STILL : camNow(lk), B = basis(cam, lk.depth), vw = st.view[2], vh = st.view[3];

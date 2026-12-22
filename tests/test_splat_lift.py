@@ -192,6 +192,20 @@ if os.path.isfile(os.path.join(COMFY, "comfy_api", "latest", "__init__.py")):
     z[:20] = np.inf
     s, report = make({"image": batch(prgb), "depth": batch(z), "intrinsics": K}, 640, 10.0).args
     bad, empty = wrong(nf.splats_of(s)[0], cam(), 40.0)
+    rec = json.dumps({"path": {"keys": [[0, 0, 0, 0, 0], [0, 0, 0.1, 0, 0]], "seconds": 1, "steady": 0}, "use": "recorded"})
+    lands = [nf.KUBA_SplatFlight.execute(s, v, 0.2, 64, 36, 60.0, "linear", 10.0, land_on_photo="end").ui["kubakub_splat"][0]["land"]
+             for v in ("", rec)]
+    check("splat flight tells the live view whether the film really lands", lands == [{"asked": "end", "used": "end"}, {"asked": "end", "used": "off"}],
+          str(lands))
+    node = __import__("shutil").which("node")
+    if node:
+        with open(os.path.join(ROOT, "web", "kubakub_splat.js"), encoding="utf-8") as fh:
+            src = fh.read()
+        src = src[src.index("  function landing() {"):src.index("  function dreaming() {")]
+        run = __import__("subprocess").run([node, "-e", "let use, w, land; const plan = () => ({ use }), val = () => w, st = { get meta() { return land && { land }; } };" + src
+                                            + "const out = []; for ([use, w, land] of [['views', 'end', null], ['recorded', 'end', null], ['views', 'end', { asked: 'end', used: 'off' }], "
+                                              "['views', 'start', { asked: 'end', used: 'off' }]]) out.push(landing()); console.log(out.join())"], capture_output=True, text=True)
+        check("the live view settles the dream only for a real landing", run.stdout.strip() == "end,off,off,start", run.stdout + run.stderr[-300:])
     check("node: a MoGe photo, a part without depth", bad < 6 and "no depth" in report and "a photo" in report, f"wrong {bad:.1f} %")
     s, report = make({"image": batch(rgb), "depth": batch(dist)}, 256, 0.0).args
     check("node: detail makes it smaller", s.positions.shape[1] < 256 * 128 and "256x128" in report)

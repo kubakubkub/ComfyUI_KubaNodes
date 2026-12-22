@@ -252,9 +252,14 @@ function flightUI(node) {
     }
     if (st.playing || st.keys.size || st.rec) paint(); else st.last = 0;
   }
+  function landing() {                                  // the landing the render really does; a choice changed since the run counts as asked
+    if (plan().use === "recorded") return "off";
+    const w = String(val("land_on_photo", "off")), l = st.meta?.land;
+    return l && l.asked === w ? l.used : w;
+  }
   function dreaming() {                                 // 'dream' at this moment of the flight (splat_dream.envelope); the swirls need the time
     const d = st.meta?.dream, amount = +val("dream", 0); if (!d || !(amount > 0)) return null;
-    const secs = Math.max(0.1, +val("seconds", 5)), t = st.a * secs, land = String(val("land_on_photo", "off")), ramp = Math.min(d.settle, 0.35 * secs);
+    const secs = Math.max(0.1, +val("seconds", 5)), t = st.a * secs, land = landing(), ramp = Math.min(d.settle, 0.35 * secs);
     let now = Math.min(1, amount);
     for (const [on, x] of [[land.startsWith("start"), t], [land.endsWith("end"), secs - t]]) if (on) { const u = Math.min(1, Math.max(0, (x - 0.2 * ramp) / Math.max(1e-6, ramp))); now *= u * u * (3 - 2 * u); }
     return { ...d, now, t };
@@ -325,6 +330,7 @@ function flightUI(node) {
       : `${st.meta.total.toLocaleString("en")} splats · ` + (p.use === "recorded" ? "your recorded flight" + (v.length ? " ('my views' flies through the saved views)" : "")
         : !v.length ? "no view saved: this is the node's own flight. fly to your first view and press 'add view', or record"
         : v.length === 1 ? "one view: add a second one to fly" : wait > MAX_HOLD * +val("seconds", 5) ? `the pauses (${wait.toFixed(1)} s) are too long for ${+val("seconds", 5)} s and get shorter: raise seconds` : `${v.length} views`)
+        + (landing() !== "off" ? ` · the render uses the photo's lens${v.length ? " and lands on it, here your views play as saved" : ""}` : "")
         + " · drag = look · shift-drag = move · wheel or w a s d q e = fly";
   }
   list.addEventListener("click", e => {

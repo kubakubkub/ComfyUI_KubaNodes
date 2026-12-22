@@ -273,7 +273,8 @@ class KUBA_PointCloud(io.ComfyNode):
                     k, s = pc.morph_at(t, T, K)
                     ca, da = pic(k)
                     cb, db, perm = (*pic(k + 1), perms[k]) if s > 0 else (None, None, None)
-                ff = fld_one if fld_one is not None else fld[min(f, len(fld) - 1)].to(dev)[None] if fld is not None else None
+                at = f % n if mode == "video" and fld is not None and len(fld) <= n else f   # the field starts again with a looped video
+                ff = fld_one if fld_one is not None else fld[min(at, len(fld) - 1)].to(dev)[None] if fld is not None else None
                 snd = {k: v[f] for k, v in per_frame.items()} if per_frame else None
                 tf = None if t3 is None else f % len(t3) if mode == "pictures" else min(f % n, len(t3) - 1)
                 trk = [p[1:3] for p in t3[tf]] if tf is not None and t3[tf] else None

@@ -66,9 +66,14 @@ def write_side(frames, tag: str, side: int | None) -> dict:
     k = 1.0 if not side else min(1.0, side / max(h, w))
     pw, ph = max(1, round(w * k)), max(1, round(h * k))
     digest = hashlib.sha1(f"{n}|{w}|{h}|{pw}".encode())
-    sy, sx = max(1, h // 256), max(1, w // 256)
-    for i in range(n):                              # two clips that differ anywhere never share a folder
-        digest.update(frames[i, ::sy, ::sx].cpu().numpy().tobytes())
+    workers = max(1, min(8, (os.cpu_count() or 4) - 2))
+
+    def seen(i):                                    # every pixel: two clips that differ anywhere never share a folder
+        return hashlib.sha1(np.ascontiguousarray(frames[i].cpu().numpy())).digest()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for d in pool.map(seen, range(n)):
+            digest.update(d)
     key = digest.hexdigest()[:16]
     sub = f"kubakub_compare/{key}"
     out = os.path.join(folder_paths.get_temp_directory(), "kubakub_compare", key)
@@ -86,7 +91,7 @@ def write_side(frames, tag: str, side: int | None) -> dict:
             u8 = np.repeat(u8, 3, -1)
         imio.imwrite(path, cv2.cvtColor(u8, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
 
-    with ThreadPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 4) - 2))) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(one, range(n)))
     return {"subfolder": sub, "type": "temp", "n": n, "w": w, "h": h, "cut": int(frames.shape[0]) > n, "tag": tag}
 

@@ -303,8 +303,8 @@ class ReliefSafetyCheckKub:
                                            "tooltip": "Band above a step, in mm, that it is measured against: the "
                                                       "step must stick out beyond everything in this band."}),
             },
-            "optional": {"over_image": ("IMAGE", {"tooltip": "Optional picture to draw the flags on (same size as "
-                                                             "the relief). Without it the grey relief is used."})},
+            "optional": {"over_image": ("IMAGE", {"tooltip": "Optional picture to draw the flags on (another size "
+                                                             "is resized to the relief). Without it the grey relief is used."})},
         }
 
     DESCRIPTION = ("Checks a relief for places a person could climb, sit or lie on, and marks them: red = foothold "
@@ -336,8 +336,11 @@ class ReliefSafetyCheckKub:
             b = over_image[0].detach().cpu().numpy().astype(np.float32)
             if b.ndim == 2:
                 b = np.stack([b] * 3, -1)
-            if b.shape[:2] == h.shape:
-                base = b[..., :3].copy()
+            if b.shape[:2] != h.shape:
+                import cv2
+                report["over_image"] = f"resized from {b.shape[1]}x{b.shape[0]} to the relief's {h.shape[1]}x{h.shape[0]}"
+                b = cv2.resize(b, (h.shape[1], h.shape[0]), interpolation=cv2.INTER_AREA)
+            base = np.stack([b] * 3, -1) if b.ndim == 2 else b[..., :3].copy()
         if base is None:
             base = _preview(field)[0].numpy().copy()
 

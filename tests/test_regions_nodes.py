@@ -238,6 +238,21 @@ check("regions from matrix: the outputs of before", res[0].shape == (2, 120, 160
 res = na.KUBA_FacadeMaskAtlas.execute(img, "mask_folder", 16, True, 24, True, 0.08, mask_folder="").result
 check("regions from matrix: empty mask folder -> the sample, said in the report", "sample" in res[5] and "mask_folder: " in res[5], res[5])
 
+# ---- regions from sam3: the full resolution pass keeps the 'not this' points
+asked, old_detect = [], ns._detect
+ns._detect = lambda model, image, **kw: (asked.append(kw), (torch.ones((1, *image.shape[1:3])), []))[1]
+try:
+    pic, coarse = torch.zeros((1, 100, 200, 3)), np.zeros((100, 200), bool)
+    m = ns._detail(None, pic, coarse, (40, 20, 120, 90), 0.5, 2, (60, 30, 100, 80), pos=[(70, 40)], neg=[(90, 70), (5, 5)])
+    ns._detail(None, pic, coarse, (40, 20, 120, 90), 0.5, 2, (60, 30, 100, 80), pos=[(70, 40)], neg=[(5, 5)])
+finally:
+    ns._detect = old_detect
+check("sam3 detail: a 'not this' point in the crop is asked with the clicked point, in the crop's pixels",
+      [__import__("json").loads(asked[0][k]) for k in ("positive_coords", "negative_coords")] == [[{"x": 30, "y": 20}], [{"x": 50, "y": 50}]]
+      and "bboxes" not in asked[0] and m.sum() == 80 * 70, str(asked[0]))
+check("sam3 detail: without one the box is asked as before", list(asked[1])[2:] == ["bboxes"]
+      and asked[1]["bboxes"] == [{"x": 20, "y": 10, "width": 40, "height": 50}], str(asked[1]))
+
 # ---- canvas plan: k and the target size
 res = nc.KUBA_CanvasPlan.execute(3840, 2160, "flux2", "2", 0.0, False, 0).result
 check("canvas plan: k, target size", res[7:] == (2.0, 3840, 2160) or list(res[7:]) == [2.0, 3840, 2160], str(res[7:]))

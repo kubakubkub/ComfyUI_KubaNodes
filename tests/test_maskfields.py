@@ -157,6 +157,12 @@ regs = Regions(torch.from_numpy(lab)[None], {"regions": [{"region_id": 0, "name"
 res = nm.KUBA_MaskField.execute(regions=regs, select="b_*", field="direction")
 check("mask field node: select picks regions", float(res.result[1][0, 50, 150]) == 1 and float(res.result[1][0, 50, 40]) == 0
       and float(res.result[0][0, 50, 179]) == 1)
+full = torch.ones((1, 60, 100))
+for kw in (dict(field="direction", per="all together", vector="0.4, 0.5, 0.9, 0.5"), dict(field="edge distance"), dict(field="edge distance", invert=True)):
+    fo, mo_ = nm.KUBA_MaskField.execute(mask=full, **kw).result[:2]
+    one, two = (nm.KUBA_MaskAnimate.execute(mask=k, field=fo, seconds=1.0, fps=10.0, cycle=0.9).result[0] for k in (None, mo_))
+    check(f"mask animate with only the field shows as much as with the mask too ({kw['field']}{' turned' if 'invert' in kw else ''})",
+          float(one[-1].min()) == 1.0 and torch.equal(one, two), f"{float((one[-1] > 0.5).float().mean()):.3f}")
 try:
     nm.KUBA_MaskField.execute(regions=regs, select="nothing_*")
     check("mask field node: a select that matches nothing is refused", False)

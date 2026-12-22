@@ -366,7 +366,8 @@ class KUBA_KeyframeClips(io.ComfyNode):
                 c, snd = j["c"], j["snd"]
                 prompts.append(f"[clip {c['id']} {c['t_start']:g}-{c['t_end']:g} s{', reference' if j['mode'] == 'reference' else ''}]\n{j['prompt']}")
                 wave = snd["waveform"][0].float().cpu().numpy()
-                segments.append((c["t_start"], wave, int(snd["sample_rate"])))
+                sr_clip = int(snd["sample_rate"])
+                segments.append((c["t_start"], kf.cut_sound(wave, sr_clip, j["dur"]), sr_clip))
                 j["rows"].append(f"clip {c['id']} ({j['mode']}): {c['t_start']:.2f}-{c['t_end']:.2f} s, "
                                  f"{vm.NAMES[j['fam']]} {W}x{H} x {j['length']} frames, {j['n_steps']} steps, "
                                  + ("unchanged, from the cache" if j["hit"] is not None else f"{j['t']:.0f} s"))
@@ -406,23 +407,34 @@ class KUBA_KeyframeClips(io.ComfyNode):
         meta_c = {**meta, "prompt": c["prompt"], "mode": j["mode"]}
         use_enh = enhance_clip if (enhance and not meta.get("raw")) else None
         if j["mode"] == "keyframes":
-            draft = kf.build_h3_prompt(meta_c, h3cfg, dur, beats)
+            made = (length - 1) / float(mfps)                   # all of it fills the clip: the prompt's times are the model's
+            faster = made / dur
+            if faster >= 1.05:
+                j["rows"].append(f"clip {c['id']}: the model makes {made:.2f} s for these {dur:.2f} s (its lengths come in "
+                                 f"steps), so the picture plays {faster:.2f}x faster and ends on your end picture; the sound keeps its speed")
+            draft = kf.build_h3_prompt(meta_c, h3cfg, made, [(t * faster, text) for t, text in beats])
             mdl = model
-            pins = kf.clip_anchors(tl.get("markers"), fps, i0, i1, length, mfps)  # markers set to pin their frame
+            pins = kf.clip_anchors(tl.get("markers"), fps, i0, i1, length)  # markers set to pin their frame
             ckey = _digest("keyframes", fam, vm.describe(prof), draft, W, H, length, seed + k, out[i0], out[i1],
                            [(hf, out[ia]) for ia, hf in pins])
             j.update(pins=pins)
         else:
             refs = [] if ltx_ref else [str(r) for r in meta.get("refs") or []]
-            ref_images = {}
+            ref_images, names = {}, []                          # the names in the order of the pictures the model gets
             for r in refs:
                 if r.startswith("layer:"):
                     img = _layer_image(doc, r[6:], layer_images)
+                    name = next((str(q.get("name")) for q in doc.get("layers", []) if str(q.get("id")) == r[6:]), "the layer")
                     if img is not None:
                         ref_images[f"ref_image_{len(ref_images) + 1}"] = img
+                        names.append(name)
+                    else:
+                        j["rows"].append(f"clip {c['id']}: no picture found for the reference {name!r}, left out")
             ref_audios, ref_videos, ref_video_audios = {}, {}, {}
             if "music" in refs and audio is not None:
                 ref_audios["ref_audio_1"] = _audio_slice(audio, c["t_start"], c["t_end"])
+            elif "music" in refs:
+                j["rows"].append(f"clip {c['id']}: the music as reference needs a sound on 'audio', left out")
             if "sequence" in refs:
                 if dur >= 2.0:
                     ref_videos["ref_video_1"] = _frames_at_24(out, i0, i1, fps)
@@ -430,8 +442,7 @@ class KUBA_KeyframeClips(io.ComfyNode):
                         ref_video_audios["ref_video_audio_1"] = _audio_slice(audio, c["t_start"], c["t_end"])
                 else:
                     j["rows"].append(f"clip {c['id']}: the sequence as reference needs >= 2 s, left out")
-            tags = [(f"<Picture {n + 1}>", "the look of " + (next((str(q.get("name")) for q in doc.get("layers", [])
-                     if str(q.get("id")) == r[6:]), "the layer"))) for n, r in enumerate(x for x in refs if x.startswith("layer:"))][:len(ref_images)]
+            tags = [(f"<Picture {n + 1}>", "the look of " + name) for n, name in enumerate(names)]
             if ref_videos:
                 tags.append(("<Video 1>", "the layout, the light and the motion"))
             if ref_audios:
@@ -447,11 +458,11 @@ class KUBA_KeyframeClips(io.ComfyNode):
 
     @staticmethod
     def _paste(j, out, fps, crossfade, fh, fw):
-        """The clip into the sequence, by time; keyframe clips keep the director's own end frames (the anchors)."""
+        """The clip into the sequence, by time (keyframe clips: all of it, start to end picture); keyframe clips keep the director's own end frames (the anchors)."""
         i0, i1 = j["i0"], j["i1"]
         crossfade = min(crossfade, kf.HIDDEN_MARGIN)            # skip_h3_frames keeps only that many director frames
         video = j["video_u8"].float() / 255.0                   # the same 8 bits whether cached or not
-        idx = kf.frame_map(i1 - i0 + 1, j["dur"], video.shape[0], j["mfps"])
+        idx = kf.frame_map(i1 - i0 + 1, j["dur"], video.shape[0], j["mfps"], whole=j["mode"] == "keyframes")
         lo, hi = (i0 + 1, i1 - 1) if j["mode"] == "keyframes" else (i0, i1)
         for jj in range(lo, hi + 1):
             f = video[idx[jj - i0]].numpy()

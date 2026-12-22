@@ -108,7 +108,8 @@ def crop_plan(mask: np.ndarray, target_px: float = 450_000, context_px: int = 64
     """
     Crop box around a mask for the first LTX stage: (x0, y0, x1, y1) in image pixels and the
     stage-1 size (w1, h1), multiples of 32, with the box's aspect equal to w1 / h1 (uniform
-    scale; the box grows around the mask's centre and is shifted, never stretched, at borders).
+    scale; the box grows around the mask's centre and is shifted at borders). A mask too wide or tall for such a box
+    (nearly the whole picture) gets its own box and the 32 px size nearest to its shape: a slight stretch, nothing cut off.
     """
     H, W = mask.shape
     ys, xs = np.nonzero(mask)
@@ -131,7 +132,10 @@ def crop_plan(mask: np.ndarray, target_px: float = 450_000, context_px: int = 64
     cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
     x0 = int(round(min(max(cx - bw / 2, 0), W - bw)))
     y0 = int(round(min(max(cy - bh / 2, 0), H - bh)))
-    return (x0, y0, x0 + int(round(bw)), y0 + int(round(bh))), (w1, h1)
+    x1, y1 = x0 + int(round(bw)), y0 + int(round(bh))
+    if x0 > xs.min() or y0 > ys.min() or x1 <= xs.max() or y1 <= ys.max():
+        return (int(bx0), int(by0), int(bx1), int(by1)), guide_size(bx1 - bx0, by1 - by0, target_px / 1e6)
+    return (x0, y0, x1, y1), (w1, h1)
 
 
 def latent_mask(region_crop: np.ndarray, lat_w: int, lat_h: int, frames: int, fps: float,

@@ -5,7 +5,8 @@ Pure logic of kubakub keyframe clips (H3): the director's timeline clips (timeli
 prompt, on}]) become MiniMax H3 first / last frame generations that replace that stretch of the sequence.
 numpy only, no ComfyUI imports (tests/test_keyframes.py).
 
-H3 runs at 24 fps with 17k + 5 frames; the sequence has its own fps: the generated clip is mapped back by time.
+H3 runs at 24 fps with 17k + 5 frames; the sequence has its own fps: a reference clip is mapped back by time, a
+keyframe clip from its first to its very last frame (the model puts the end picture there).
 """
 
 from __future__ import annotations
@@ -34,9 +35,10 @@ def parse_clips(doc, duration):
         out.append({"id": str(c.get("id") or f"c{i + 1}"), "t_start": a, "t_end": b,
                     "prompt": " ".join(str(c.get("prompt") or "").split())})
     out.sort(key=lambda c: c["t_start"])
-    for p, c in zip(out, out[1:]):
-        if c["t_start"] < p["t_end"]:
-            c["t_start"] = p["t_end"]
+    end = 0.0                                          # of every clip so far: a long one covers more than its neighbour
+    for c in out:
+        c["t_start"] = max(c["t_start"], end)
+        end = max(end, c["t_end"])
     return [c for c in out if c["t_end"] - c["t_start"] >= 0.2]
 
 
@@ -110,14 +112,12 @@ def dependency_runs(spans):
     return runs
 
 
-def clip_anchors(markers, fps, i0, i1, h3_frames, mfps=H3_FPS):
+def clip_anchors(markers, fps, i0, i1, h3_frames):
     """Markers set to pin their frame ('anchor': true) inside a keyframe clip (sequence frames i0..i1), at least
     2 frames from both ends -> [(sequence frame, H3 frame)], the H3 frame by the same mapping as frame_map. H3 is
-    guided through the director's picture at these frames (core MiniMaxH3AddGuide; LTX: LTXVAddGuide). mfps: the
-    model's frame rate (H3 24, LTX the sequence's)."""
+    guided through the director's picture at these frames (core MiniMaxH3AddGuide; LTX: LTXVAddGuide)."""
     if i1 - i0 < 4:
         return []
-    used = min(h3_frames, int(round((i1 - i0) / float(fps) * mfps)) + 1)
     out, seen = [], set()
     for m in markers or []:
         if not isinstance(m, dict) or not m.get("anchor"):
@@ -127,7 +127,7 @@ def clip_anchors(markers, fps, i0, i1, h3_frames, mfps=H3_FPS):
         except (TypeError, ValueError):
             continue
         if i0 + 2 <= ia <= i1 - 2:
-            hf = int(round((ia - i0) / (i1 - i0) * (used - 1)))
+            hf = int(round((ia - i0) / (i1 - i0) * (h3_frames - 1)))
             if hf not in seen:
                 seen.add(hf)
                 out.append((ia, hf))
@@ -155,10 +155,11 @@ def h3_size(w, h, megapixels=0.85, grid=32):
     return max(grid, int(round(w * s / grid)) * grid), max(grid, int(round(h * s / grid)) * grid)
 
 
-def frame_map(n_seq, duration_s, h3_frames, mfps=H3_FPS):
+def frame_map(n_seq, duration_s, h3_frames, mfps=H3_FPS, whole=False):
     """For each of the n_seq sequence frames of the clip (first .. last), the model's frame index at the same time
-    (mfps: the model's frame rate, H3 24)."""
-    used = min(h3_frames, int(round(duration_s * mfps)) + 1)
+    (mfps: the model's frame rate, H3 24). whole = a keyframe clip: spread over all of the model's frames, because the
+    end picture is its last one; the model's lengths come in steps, so by time the clip would stop before it."""
+    used = h3_frames if whole else min(h3_frames, int(round(duration_s * mfps)) + 1)
     if n_seq <= 1:
         return [0]
     return [int(round(j / (n_seq - 1) * (used - 1))) for j in range(n_seq)]
@@ -293,6 +294,18 @@ def resample(wave, sr_from, sr_to):
     x_old = np.linspace(0, 1, wave.shape[-1], endpoint=False)
     x_new = np.linspace(0, 1, n, endpoint=False)
     return np.stack([np.interp(x_new, x_old, ch) for ch in wave.reshape(-1, wave.shape[-1])]).reshape(wave.shape[:-1] + (n,))
+
+
+def cut_sound(wave, sr, seconds, fade=0.03):
+    """[C, S] audio cut to a clip's length, with a short fade out where it is cut (the model makes a little more)."""
+    n = int(round(seconds * sr))
+    if wave.shape[-1] <= n:
+        return wave
+    out = np.array(wave[..., :n], np.float32)
+    m = min(n, int(fade * sr))
+    if m:
+        out[..., n - m:] *= np.linspace(1.0, 0.0, m, dtype=np.float32)
+    return out
 
 
 def mix_audio(base, sr, segments, gain=0.6):

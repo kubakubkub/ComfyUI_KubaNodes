@@ -197,13 +197,19 @@ def _pts_json(pts):
     return json.dumps([{"x": int(round(x)), "y": int(round(y))} for x, y in pts]) if pts else None
 
 
-def _detail(model, image, coarse, win, threshold, refine, box):
-    """Segment the box (x0, y0, x1, y1) again on the crop win at full resolution; paste back."""
+def _detail(model, image, coarse, win, threshold, refine, box, pos=(), neg=()):
+    """Segment the box (x0, y0, x1, y1) again on the crop win at full resolution; paste back. With 'not this' points in
+    the crop the clicked points are used instead of the box: SAM3 Detect takes a box and points as two objects, so a
+    point cannot take something away from a box."""
     x0, y0, x1, y1 = win
     crop = image[:, y0:y1, x0:x1, :]
     bx0, by0, bx1, by1 = box
-    masks, _ = _detect(model, crop, threshold=threshold, refine_iterations=refine,
-                       bboxes=[{"x": bx0 - x0, "y": by0 - y0, "width": bx1 - bx0, "height": by1 - by0}])
+    here = [[(x - x0, y - y0) for x, y in pts if x0 <= x < x1 and y0 <= y < y1] for pts in (pos, neg)]
+    if all(here):
+        ask = {"positive_coords": _pts_json(here[0]), "negative_coords": _pts_json(here[1])}
+    else:
+        ask = {"bboxes": [{"x": bx0 - x0, "y": by0 - y0, "width": bx1 - bx0, "height": by1 - by0}]}
+    masks, _ = _detect(model, crop, threshold=threshold, refine_iterations=refine, **ask)
     if masks.shape[0] == 0:
         return None
     m = (masks > 0.5).any(dim=0).numpy()
@@ -342,10 +348,11 @@ class KUBA_RegionsSAM3Masks(io.ComfyNode):
             how = "points" if len(grp) > 1 else f"point {int(grp[0][0])},{int(grp[0][1])}"
             if detail and m.any():
                 # A single click is ambiguous on a zoomed crop (one baluster or the whole
-                # balustrade), so the crop is prompted with the coarse mask's box instead.
+                # balustrade), so the crop is prompted with the coarse mask's box instead (not with
+                # negative points: see _detail).
                 bb = sp.mask_bbox(m)
                 win = sp.detail_window(bb, W, H)
-                fine = _detail(model, img, m, win, threshold, refine_iterations, box=bb) if win else None
+                fine = _detail(model, img, m, win, threshold, refine_iterations, box=bb, pos=grp, neg=neg) if win else None
                 if fine is not None:
                     fine = sp.parts_at(fine, grp)
                     ratio = fine.sum() / max(1, m.sum())

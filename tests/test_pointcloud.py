@@ -161,6 +161,18 @@ try:
     check("the field pushes points out (push 0 = not)", float((out2.args[0] - images).abs().mean()) > 0.002 if hasattr(out2, "args")
           else float((out2.result[0] - images).abs().mean()) > 0.002)
 
+    seen, points = [], pc.points
+    pc.points = lambda lk_, t, **kw: (seen.append(round(float(kw["field"].mean()), 3)), points(lk_, t, **kw))[1]
+    try:
+        steps = torch.linspace(0, 1, 12)[:, None, None].expand(12, 16, 16)
+        run(image=clip[:, ::4, ::4], field=steps, batch="video", look=json.dumps({"density": 64}), fps=25.0, seconds=1.0)
+        looped, seen[:] = list(seen), []
+        run(image=clip[:, ::4, ::4], field=torch.linspace(0, 1, 25)[:, None, None].expand(25, 16, 16), batch="video", look=json.dumps({"density": 64}), fps=25.0, seconds=1.0)
+    finally:
+        pc.points = points
+    check("a looped video starts its field again too; a field longer than the video runs on", len(looped) == 25
+          and looped[:12] == looped[12:24] and len(set(looped)) == 12 and len(set(seen)) == 25, f"{looped} {seen}")
+
     # --- forces, curl, trails, sound -------------------------------------------------------------------
     lk = pc.look(dict(STILL, forces=[[0.2, 0.5, 0.8, 0.5]], reach=0.1, flowing=1.0))
     P0, *_ = pc.points(pc.look(STILL), 0.0, col, flat, W / H)
@@ -335,6 +347,11 @@ try:
                 res = subprocess.run([node, "--check", "--input-type=module"], stdin=fh, capture_output=True, text=True,
                                      encoding="utf-8", errors="replace", timeout=60)
             check(f"{f} parses as a module", res.returncode == 0, res.stderr[-400:])
+        with open(os.path.join(HERE, "..", "web", "kubakub_pointcloud.js"), encoding="utf-8") as fh:
+            line = next(x for x in fh if "const fieldFrame" in x).replace("export ", "")
+        res = subprocess.run([node, "-e", line + "; console.log(JSON.stringify([[12, 12], [12, 1], [12, 25]].map(([n, k]) => [3, 14, 24].map(f => fieldFrame({ mode: 'video', n, field: { n: k } }, f)))"
+                              ".concat([[14].map(f => fieldFrame({ mode: 'pictures', n: 2, field: { n: 20 } }, f))])))"], capture_output=True, text=True, timeout=60)
+        check("the live view takes the same field frame", res.returncode == 0 and json.loads(res.stdout) == [[3, 2, 0], [0, 0, 0], [3, 14, 24], [14]], res.stdout + res.stderr[-300:])
         rng = np.random.default_rng(3)
         idx = [int(v) for v in rng.integers(0, 4_000_000, 300)]
         cams = [{"yaw": float(rng.uniform(-90, 90)), "pitch": float(rng.uniform(-60, 60)), "dolly": float(rng.uniform(-1, 0.9)),
