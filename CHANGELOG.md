@@ -12,6 +12,48 @@ may have changed since.
 - **kubakub motion guide, second stage for MiniMax H3:** connect the MiniMax H3 latent upscaler to `upscale_model`. An
   upscaler of the other model family is left out, with a note in the report.
 
+Safety and files:
+
+- **Workflows, pictures, models and media made by others are handled more strictly:** what they contain is checked
+  before it is used, and files on network addresses are not opened from them. Update if you open files from other people.
+- A model uses textures from its own folder, the folders below it, and a folder beside it (`../textures`). Others are
+  left out; align 3d model and form height say so.
+- Behind a tunnel (Colab) or another host name, files by path are off in the director and render passes. Turn them on
+  with `remote_paths = on` in kubakub.ini.
+- `cache_gb` counts the 3D scenes and the tracks together, so old entries may go sooner.
+- With ComfyUI's `--disable-metadata`, versions writes its recipe into a .json beside the picture.
+
+Director and timeline:
+
+- **Undo covers everything:** clips, prompts, sound, beats, diffusion settings. Opening another file can be undone too.
+- **Sharper preview for big matrices.** The scale is shown bottom left. Diffuse gets its picture at full size.
+- **file -> clean up** lists unused paint and crop files and asks before it deletes them.
+- **Timeline render: `export` and `export_name`** write the show to a file block by block, without holding it in RAM.
+- Long light sequences are rendered in parts: Stop or an error loses at most the last 50 frames, the rest is reused.
+  Stop also ends Blender while it renders.
+- Frames in which nothing moves are rendered once. Hidden layers cost nothing.
+- A render that does not fit into the RAM says so before it starts.
+- An export has `.part` in its name until it is complete.
+- A held clip shows its last frame, not the first one behind the cut. A layer keyed off is silent too.
+- `layer_masks` has one mask per layer, also for a repeated layer (it was one per copy). **Check workflows that pick a
+  mask by its number after a repeated layer.**
+- Beat detection was 0.2 % slow; press it again to get the right beats.
+
+Regions, video and pictures:
+
+- Keyframe clips (H3, LTX) end on their end picture. The movement is a little faster; the report gives the factor.
+- A region as large as the picture is animated up to its borders.
+- Much faster: tracker effects, mask grow, seam band, LUTs, colour match, mask folders, EXR files.
+- One mask per region has a RAM limit now; `output_masks` turns these masks off.
+- The region plan says that `lora` and `z` do nothing per region.
+- Versions, shader mix and apply LUT notice when a file they use was saved again.
+- Load images from dir stops with a message when `start_index` is past the last picture.
+- The live views of crop, point cloud and splat flight show what the run does.
+- A node file that cannot load no longer takes other nodes with it.
+
+Shelf and library: two browser tabs no longer overwrite each other's shelf, a list that could not be read is never
+replaced, and a frame sequence is one entry in the library.
+
 ## 0.7.7 (2026-12-13)
 
 New:
