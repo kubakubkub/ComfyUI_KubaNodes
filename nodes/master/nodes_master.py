@@ -9,7 +9,8 @@ kubakub timeline render: the whole show at the project size x scale and fps -> f
 export video / frames for a delivery file). The panel keeps the show in the node's hidden 'timeline' widget; the
 directors on the timeline are rendered from their 'director' outputs connected to it.
 
-    GET  /kubakub/master/outputs           videos and images in output/, newest first
+    GET  /kubakub/master/outputs           {files: videos, images and sounds in output/, newest first (a numbered
+                                           sequence = one entry with "frames"), total: how many there are}
     POST /kubakub/master/upload            multipart "file" -> input/kuba_director/<name> (streamed, so videos bigger
                                            than ComfyUI's upload limit work too); an optional "folder" field before it
                                            -> input/kuba_director/<folder>/<name> (a folder dropped on the shelf)
@@ -18,7 +19,6 @@ directors on the timeline are rendered from their 'director' outputs connected t
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -38,17 +38,6 @@ from ..director.nodes_director import sequence_frames
 log = logging.getLogger("KUBA.master")
 
 UPLOAD_SUB = "kuba_director"       # the director's import folder: a file dropped on either lands in the same place
-
-
-def _same_file(a, b):
-    if os.path.getsize(a) != os.path.getsize(b):
-        return False
-    ha, hb = hashlib.sha1(), hashlib.sha1()
-    for p, h in ((a, ha), (b, hb)):
-        with open(p, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-    return ha.digest() == hb.digest()
 
 
 _WAVES = {}                       # (path, mtime, size) -> the answer of /wave (a few files, small lists)
@@ -76,8 +65,8 @@ def _register_routes():
 
     async def outputs(request):
         import asyncio
-        files = await asyncio.get_running_loop().run_in_executor(None, ms.list_media, folder_paths.get_output_directory())
-        return web.json_response({"files": files})
+        return web.json_response(await asyncio.get_running_loop().run_in_executor(
+            None, ms.media_list, folder_paths.get_output_directory()))
 
     async def upload(request):
         import asyncio
@@ -100,7 +89,7 @@ def _register_routes():
                     while chunk := await field.read_chunk(1 << 20):
                         f.write(chunk)
                 same = os.path.isfile(os.path.join(folder, name)) and await asyncio.get_running_loop().run_in_executor(
-                    None, _same_file, tmp, os.path.join(folder, name))
+                    None, ms.same_file, tmp, os.path.join(folder, name))
                 if not same:                            # the same file dropped again is reused, never copied twice
                     name = ms.free_name(folder, name)
                     os.replace(tmp, os.path.join(folder, name))

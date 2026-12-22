@@ -52,6 +52,31 @@ with tempfile.TemporaryDirectory() as d:
     names = [e["name"] for e in ms.list_media(d)]
     check("listing: newest first, sub folders with '/', hidden ones and other types left out",
           names == ["sub/new.png", "old.mp4"], names)
+    a, b = os.path.join(d, "src_a.png"), os.path.join(d, "src_b.png")
+    open(a, "wb").write(b"aaaa")
+    open(b, "wb").write(b"bbbb")                        # the same size, another picture
+    box = os.path.join(d, ".box")
+    os.makedirs(box)
+    names = [ms.copy_into(p, box, "x.png") for p in (a, b, a, b)]
+    check("copied into input: the same picture once, another one of the same name and size on its own",
+          names == ["x.png", "x (1).png", "x.png", "x (1).png"] and open(os.path.join(box, names[1]), "rb").read() == b"bbbb", names)
+    show = os.path.join(d, ".show")
+    os.makedirs(os.path.join(show, "x_png"))
+    for i in range(60):
+        open(os.path.join(show, "x_png", f"x_{i:06d}.png"), "wb").close()
+    for i in range(30):
+        open(os.path.join(show, f"comfy_{i:05d}_.png"), "wb").close()
+    open(os.path.join(show, "film.mp4"), "wb").close()
+    os.utime(os.path.join(show, "film.mp4"), (1, 1))
+    ml = ms.media_list(show)
+    seq = [e for e in ml["files"] if e.get("frames")]
+    check("list: a frame sequence is one entry, ComfyUI's own saves stay single, the older film is there",
+          len(ml["files"]) == 32 and ml["total"] == 32 and [(e["name"], e["frames"]) for e in seq] == [("x_png/x_000000.png", 60)]
+          and any(e["name"] == "film.mp4" for e in ml["files"]), len(ml["files"]))
+    cut = ms.media_list(show, 5)
+    check("list: cut, and it says how many there are", len(cut["files"]) == 5 and cut["total"] == 32)
+    check("sequences: unpadded numbers, a gap", len(ms.sequences([f"f{i}.png" for i in range(8, 40)])["f8.png"]) == 32
+          and ms.sequences([f"f{i:03d}.png" for i in range(40) if i != 20]) == {})
     check("free name", ms.free_name(d, "old.mp4") == "old (1).mp4" and ms.free_name(d, "fresh.mp4") == "fresh.mp4")
 
     # sources: input/ and output/ only, never outside

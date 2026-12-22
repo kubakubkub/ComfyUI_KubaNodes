@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import shutil
 import subprocess
 import sys
 
@@ -98,7 +97,9 @@ def _local(request) -> bool:
 
 def _shown(r, own: bool):
     """A row as this request may see it: everything on this computer; from elsewhere only a file in ComfyUI's own
-    folders, without its path. Else None."""
+    folders, without its path. Else None. A seed above 2^53 goes as text: the browser's numbers would round it."""
+    if r and isinstance(r.get("seed"), int) and abs(r["seed"]) > 1 << 53:
+        r = dict(r, seed=str(r["seed"]))
     if not r or own:
         return r
     return dict(r, path=r["name"]) if _library().is_fixed(r["path"]) else None
@@ -201,7 +202,7 @@ def _register_routes():
                     try:
                         i = L.add(p, tags)
                     except Exception:  # noqa: BLE001
-                        log.debug("[KUBA library] could not index %s", p, exc_info=True)
+                        log.warning("[KUBA library] could not index %s", p, exc_info=True)
                         i = None
                     if i is not None:
                         ids.append(i)
@@ -224,6 +225,8 @@ def _register_routes():
             else:                                       # an empty field: ComfyUI's own output folder (always allowed)
                 path, tag = os.path.realpath(folder_paths.get_output_directory()), "output"
             res = await run(lambda: L.add_folder(path, [tag]))
+            if res["skipped"]:
+                log.warning("[KUBA library] %d files of %s could not be read:\n    %s", res["skipped"], path, "\n    ".join(res["reasons"]))
             return web.json_response(dict(res, path=path, tag=tag))
         except ValueError as e:
             return fail(e, 400)
@@ -255,14 +258,7 @@ def _register_routes():
             folder = os.path.join(folder_paths.get_input_directory(), UPLOAD_SUB)
             os.makedirs(folder, exist_ok=True)
 
-            def copy():
-                target = os.path.join(folder, name)
-                if os.path.isfile(target) and os.path.getsize(target) == r["size"]:
-                    return name
-                n = ms.free_name(folder, name)
-                shutil.copy2(r["path"], os.path.join(folder, n))
-                return n
-            n = await run(copy)
+            n = await run(ms.copy_into, r["path"], folder, name)
             src = f"file:{UPLOAD_SUB}/{n}"
             await run(lambda: L.add(os.path.join(folder, n), r["tags"]))
             return web.json_response({"source": src})

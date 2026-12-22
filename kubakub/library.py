@@ -27,11 +27,14 @@ import sqlite3
 import threading
 import time
 
+from .master import sequences
+
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif"}
 AUDIO_EXT = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"}
-FOLDER_LIMIT = 20000               # files indexed from one folder in one go
-SCHEMA = 1
+FOLDER_LIMIT = 20000               # new files read from one folder in one go (again = the next ones)
+SCHEMA = 2                         # 2: seed_text (a seed too big for sqlite's integers), frames (a numbered sequence)
+BIG_INT = 1 << 63                  # sqlite's integers end here; ComfyUI's seeds go to 2^64 - 1
 
 
 def kind_of(name: str) -> str | None:
@@ -310,6 +313,22 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _prefix(folder):
+    """What the stored path (a real path) of every file in the folder starts with, compared with normcase: no look at
+    the disk per row, unlike inside()."""
+    return _norm(folder).rstrip(os.sep) + os.sep
+
+
+def _to_2(con):
+    have = {r[1] for r in con.execute("PRAGMA table_info(files)")}
+    for name, typ in (("seed_text", "TEXT"), ("frames", "INTEGER")):
+        if name not in have:
+            con.execute(f"ALTER TABLE files ADD COLUMN {name} {typ}")
+
+
+MIGRATIONS = {2: _to_2}            # schema number -> the step that brings the one before it there; rows and tags stay
+
+
 class Library:
     """The database. `fixed` = {'input': dir, 'output': dir, 'temp': dir} (always allowed); added folders are kept in
     the table `roots`."""
@@ -321,16 +340,40 @@ class Library:
         self.con = sqlite3.connect(db_path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.create_function("is_fixed", 1, lambda p: int(self.is_fixed(p)))
-        self.con.execute("PRAGMA journal_mode=WAL")
         self.fts = True
+        try:
+            self._open()
+        except BaseException:
+            self.con.close()
+            raise
+
+    def _schema(self) -> int:
+        """The format of the file on disk (0: a new, empty database)."""
+        if not self.con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'").fetchone():
+            return 0
+        try:
+            r = self.con.execute("SELECT v FROM meta WHERE k = 'schema'").fetchone()
+        except sqlite3.OperationalError:                 # no table meta
+            r = None
+        return int(r["v"]) if r and str(r["v"]).isdigit() else 1
+
+    def _open(self):
+        have = self._schema()
+        if have > SCHEMA:
+            raise ValueError(f"the library ({self.db_path}) was written by a newer version of this node pack (format {have}, "
+                             f"this version reads up to {SCHEMA}): update the pack. Nothing in it was changed")
+        self.con.execute("PRAGMA journal_mode=WAL")
         with self.lock, self.con:
+            self.con.execute("BEGIN IMMEDIATE")          # table changes and the schema number: all of it or nothing
             self.con.execute("""CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
                 name TEXT, kind TEXT, size INTEGER, mtime REAL, added REAL, w INTEGER, h INTEGER, duration REAL,
                 positive TEXT, negative TEXT, seed INTEGER, steps INTEGER, cfg REAL, sampler TEXT, scheduler TEXT,
                 denoise REAL, models TEXT, loras TEXT, tags TEXT, has_workflow INTEGER, source_app TEXT)""")
             self.con.execute("CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY, added REAL)")
             self.con.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
-            self.con.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA),))
+            for n in range(max(1, have) + 1, SCHEMA + 1):
+                MIGRATIONS[n](self.con)
+            self.con.execute("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", (str(SCHEMA),))
             try:
                 self.con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(name, positive, negative, "
                                  "models, tags, tokenize='unicode61 remove_diacritics 2')")
@@ -375,8 +418,10 @@ class Library:
         p = os.path.realpath(folder)
         with self.lock, self.con:
             self.con.execute("DELETE FROM roots WHERE path = ?", (p,))
-            ids = [r["id"] for r in self.con.execute("SELECT id, path FROM files") if inside(r["path"], p)
-                   and not any(inside(r["path"], b) for b in self.fixed.values())]
+            gone = _prefix(p)                             # a file that another added folder also holds stays
+            keep = tuple(_prefix(b) for b in [*self.fixed.values(), *self.roots()])
+            ids = [r["id"] for r in self.con.execute("SELECT id, path FROM files")
+                   if (n := os.path.normcase(r["path"])).startswith(gone) and not n.startswith(keep)]
             for i in ids:
                 self._drop(i)
         return len(ids)
@@ -387,9 +432,9 @@ class Library:
         if self.fts:
             self.con.execute("DELETE FROM files_fts WHERE rowid = ?", (fid,))
 
-    def add(self, path: str, tags=()) -> int | None:
-        """Index one file (again if it changed); tags are added to what it has. -> its id, or None (not allowed /
-        not a picture, video or sound / gone)."""
+    def add(self, path: str, tags=(), frames=None) -> int | None:
+        """Index one file (again if it changed); tags are added to what it has. frames: it stands for a numbered
+        sequence of that many pictures (0: it does not, None: as it was). -> its id, or None (not allowed / not a picture, video or sound / gone)."""
         path = os.path.realpath(path)
         if not kind_of(path) or not os.path.isfile(path) or not self.allowed(path):
             return None
@@ -399,15 +444,19 @@ class Library:
         old_tags = [t for t in (row["tags"] or "").split("\n") if t] if row else []
         new_tags = _uniq(old_tags + [t.strip() for t in tags if t and t.strip()])
         if row and row["size"] == st.st_size and abs((row["mtime"] or 0) - st.st_mtime) < 1e-3:
-            if new_tags != old_tags:
+            frames = row["frames"] if frames is None else frames or None
+            if new_tags != old_tags or frames != row["frames"]:
                 with self.lock, self.con:
-                    self.con.execute("UPDATE files SET tags = ? WHERE id = ?", ("\n".join(new_tags), row["id"]))
+                    self.con.execute("UPDATE files SET tags = ?, frames = ? WHERE id = ?",
+                                     ("\n".join(new_tags), frames, row["id"]))
                     self._fts(row["id"])
             return row["id"]
         d = describe(path)
+        big = isinstance(d["seed"], int) and not -BIG_INT <= d["seed"] < BIG_INT
         vals = dict(path=path, name=os.path.basename(path), kind=kind_of(path), size=st.st_size, mtime=st.st_mtime,
                     added=row["added"] if row else time.time(), w=d["w"] or d["width"], h=d["h"] or d["height"],
-                    duration=d["duration"], positive=d["positive"], negative=d["negative"], seed=d["seed"],
+                    duration=d["duration"], positive=d["positive"], negative=d["negative"],
+                    seed=None if big else d["seed"], seed_text=str(d["seed"]) if big else None, frames=frames or None,
                     steps=d["steps"], cfg=d["cfg"], sampler=d["sampler"], scheduler=d["scheduler"],
                     denoise=d["denoise"], models=json.dumps(d["models"]), loras=json.dumps(d["loras"]),
                     tags="\n".join(new_tags), has_workflow=int(d["has_workflow"]), source_app=d["source_app"])
@@ -433,44 +482,71 @@ class Library:
                           re.sub(r"[_\-./\\]", " ", models), (r["tags"] or "").replace("\n", " ")))
 
     def add_folder(self, folder: str, tags=(), limit=FOLDER_LIMIT, progress=None) -> dict:
-        """Every picture, video and sound under an allowed folder, indexed in place. Gone files of that folder are
-        dropped. -> {added, total, capped}."""
+        """Every picture, video and sound under an allowed folder, indexed in place; a numbered picture sequence is
+        one entry (its first frame). limit: new or changed files read in one go, the rest comes when it is run again.
+        Gone files of that folder are dropped. -> {added, total, capped, left (files not read yet), sequences,
+        skipped (how many could not be read), reasons ["name: why", ...]}."""
         folder = os.path.realpath(folder)
         if not self.allowed(folder):
             raise ValueError("not an allowed folder")
-        seen, n, capped = set(), 0, False
+        mine = _prefix(folder)
+        with self.lock:
+            rows = self.con.execute("SELECT id, path, size, mtime, tags, frames FROM files").fetchall()
+        known = {k: r for r in rows if (k := os.path.normcase(r["path"])).startswith(mine)}
+        tags = [t.strip() for t in tags if t and t.strip()]
+        on_disk, inner, n, total, new, left, nseq, bad = set(), set(), 0, 0, 0, 0, 0, []
         for root, dirs, files in os.walk(folder):
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-            for f in sorted(files):
-                if f.startswith(".") or not kind_of(f):
-                    continue
-                if len(seen) >= limit:
-                    capped = True
-                    break
+            files = sorted(f for f in files if not f.startswith(".") and kind_of(f))
+            seq = sequences(f for f in files if kind_of(f) == "image")   # first frame -> every frame
+            rest = {f for run in seq.values() for f in run[1:]}
+            nseq += len(seq)
+            for f in files:
                 p = os.path.realpath(os.path.join(root, f))
-                seen.add(os.path.normcase(p))
+                key = os.path.normcase(p)
+                on_disk.add(key)
+                if f in rest:
+                    inner.add(key)
+                    continue
+                total += 1
+                frames, old = len(seq[f]) if f in seq else 0, known.get(key)
                 try:
-                    if self.add(p, tags) is not None:
+                    if old is not None:
+                        st = os.stat(p)
+                        if (old["size"] == st.st_size and abs((old["mtime"] or 0) - st.st_mtime) < 1e-3
+                                and (old["frames"] or 0) == frames and set(tags) <= set((old["tags"] or "").split("\n"))):
+                            n += 1                      # indexed before and unchanged: not counted for the limit
+                            continue
+                    if new >= limit:
+                        left += 1
+                        continue
+                    new += 1
+                    if self.add(p, tags, frames) is not None:
                         n += 1
-                except Exception:  # noqa: BLE001  (one bad file never stops the rest)
-                    pass
-                if progress and n % 50 == 0:
+                    else:
+                        bad.append(f"{f}: a link to a place outside the folder")
+                except Exception as e:  # noqa: BLE001  (one bad file never stops the rest)
+                    bad.append(f"{f}: {(str(e).splitlines() or [type(e).__name__])[0]}")
+                if progress and new % 50 == 0:
                     progress(n)
-            if capped:
-                break
-        if not capped:
-            with self.lock, self.con:
-                for r in self.con.execute("SELECT id, path FROM files").fetchall():
-                    if inside(r["path"], folder) and os.path.normcase(r["path"]) not in seen:
-                        self._drop(r["id"])
-        return {"added": n, "total": len(seen), "capped": capped}
+        # gone files, and frames listed one by one before (unless they got a tag of their own)
+        drop = [r["id"] for k, r in known.items() if k not in on_disk
+                or k in inner and set((r["tags"] or "").split("\n")) - {""} <= set(tags)]
+        with self.lock, self.con:
+            for i in drop:
+                self._drop(i)
+        return {"added": n, "total": total, "capped": left > 0, "left": left, "sequences": nseq, "skipped": len(bad),
+                "reasons": bad[:20]}
 
     def prune(self) -> int:
-        """Drop rows whose file is gone."""
+        """Drop rows whose file is gone. The disk is looked at without the lock: a search never waits for it."""
+        with self.lock:
+            rows = [(r["id"], r["path"]) for r in self.con.execute("SELECT id, path FROM files")]
+        gone = [(i, p) for i, p in rows if not os.path.isfile(p)]
         with self.lock, self.con:
-            gone = [r["id"] for r in self.con.execute("SELECT id, path FROM files") if not os.path.isfile(r["path"])]
-            for i in gone:
-                self._drop(i)
+            for i, p in gone:
+                if self.con.execute("SELECT 1 FROM files WHERE id = ? AND path = ?", (i, p)).fetchone():
+                    self._drop(i)
         return len(gone)
 
     def tag(self, fid: int, tag: str, on: bool = True):
@@ -494,6 +570,9 @@ class Library:
         d["models"] = json.loads(d["models"] or "[]")
         d["loras"] = json.loads(d["loras"] or "[]")
         d["tags"] = [t for t in (d["tags"] or "").split("\n") if t]
+        big = d.pop("seed_text", None)
+        if big:
+            d["seed"] = int(big)
         d["source"] = self.source_of(d["path"])
         return d
 

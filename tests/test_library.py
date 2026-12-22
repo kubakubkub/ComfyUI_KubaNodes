@@ -200,7 +200,58 @@ with tempfile.TemporaryDirectory() as tmp:
     res = L.add_folder(root, ["renders"])
     check("folder again: gone ones dropped, new ones in", L.search(tag="renders")["total"] == 4
           and not L.search("render_0")["total"] and L.search("render_9")["total"] == 1)
-    check("cap on a big folder", L.add_folder(root, ["renders"], limit=2)["capped"])
+    for i in range(20, 25):
+        png(os.path.join(extra, f"late_{i}.png"))
+    res = L.add_folder(root, ["renders"], limit=2)
+    check("cap on a big folder: says how many are left", res["capped"] and res["left"] == 3, res)
+    runs = [L.add_folder(root, ["renders"], limit=2) for _ in range(2)]
+    check("again = the next files, not the same ones (indexed ones do not count)",
+          runs[0]["left"] == 1 and not runs[1]["capped"] and L.search("late")["total"] == 5, runs)
+    for i in range(20, 25):
+        os.remove(os.path.join(extra, f"late_{i}.png"))
+    # an exported frame sequence is one entry, and frames indexed one by one by an older version make room
+    seq = os.path.join(extra, "a_png")
+    os.makedirs(seq)
+    for i in range(40):
+        png(os.path.join(seq, f"show_{i:06d}.png"))
+    one, own = L.add(os.path.join(seq, "show_000007.png"), ["renders"]), L.add(os.path.join(seq, "show_000008.png"), ["renders", "best"])
+    res = L.add_folder(root, ["renders"], limit=3)
+    first = [r for r in L.search("show", sort="name")["items"] if r["frames"]]
+    check("a numbered sequence is one entry, its first frame, with its length", res["sequences"] == 1 and not res["capped"]
+          and [(r["name"], r["frames"]) for r in first] == [("show_000000.png", 40)], (res, first))
+    check("... its other frames go, one with a tag of its own stays", L.row(one) is None and L.row(own) is not None)
+    shutil.rmtree(seq)
+    # what cannot be read is said, with the reason, and does not stop the rest
+    png(os.path.join(extra, "broken.png"))
+    real_describe = lib.describe
+    lib.describe = lambda p: (_ for _ in ()).throw(OSError("cannot open it")) if p.endswith("broken.png") else real_describe(p)
+    try:
+        res = L.add_folder(root, ["renders"])
+    finally:
+        lib.describe = real_describe
+    check("a file that cannot be read is named with its reason", res["skipped"] == 1 and res["reasons"] == ["broken.png: cannot open it"], res)
+    os.remove(os.path.join(extra, "broken.png"))
+    # seeds go to 2^64 - 1, sqlite's integers only to 2^63 - 1
+    big = 2 ** 64 - 1
+    p_big = png(os.path.join(extra, "big.png"), prompt={**CLASSIC, "3": {**CLASSIC["3"], "inputs": {**CLASSIC["3"]["inputs"], "seed": big}}})
+    fid = L.add(p_big)
+    check("a very big seed: indexed, exact", fid is not None and L.row(fid)["seed"] == big and "seed_text" not in L.row(fid), fid and L.row(fid)["seed"])
+    os.remove(p_big)
+    L.add_folder(root, ["renders"])
+    # one added folder inside another: forgetting the inner one keeps what the outer one still holds
+    sub = L.add_root(os.path.join(extra, "sub"))
+    before = L.search()["total"]
+    check("forgetting a folder inside another added one keeps its files", L.remove_root(sub) == 0 and L.search()["total"] == before)
+    # indexing never looks at the disk for the rows of other folders
+    n_norm, real_norm = [0], lib._norm
+    lib._norm = lambda p: (n_norm.__setitem__(0, n_norm[0] + 1), real_norm(p))[1]
+    with L.lock, L.con:
+        L.con.executemany("INSERT INTO files (path, name, kind, tags) VALUES (?, ?, 'image', '')",
+                          [(os.path.join(tmp, "gone", f"{i}.png"), f"{i}.png") for i in range(500)])
+    L.add_folder(sub, ["renders"])
+    lib._norm = real_norm
+    check("indexing a small folder of a big library: no real path worked out per row", n_norm[0] < 60, n_norm)
+    check("prune works on them all", L.prune() == 500 and L.search()["total"] == before)
     everyone, others = L.search(limit=500), L.search(limit=500, fixed_only=True)
     check("another computer finds only files in ComfyUI's own folders", 0 < others["total"] < everyone["total"]
           and all(L.is_fixed(r["path"]) for r in others["items"]) and others["total"] == len(others["items"]))
@@ -213,7 +264,40 @@ with tempfile.TemporaryDirectory() as tmp:
     L.close()
     L2 = lib.Library(os.path.join(tmp, "user", "library.db"), {"input": inp, "output": out, "temp": tmpd})
     check("the database keeps everything after a restart", L2.search("moss")["total"] == 1)
+    check("the format number is written", L2._schema() == lib.SCHEMA)
+    with L2.lock, L2.con:
+        L2.con.execute("UPDATE meta SET v = '99' WHERE k = 'schema'")
     L2.close()
+    try:
+        lib.Library(os.path.join(tmp, "user", "library.db"), {"input": inp})
+        check("a library of a newer version is refused, untouched", False)
+    except ValueError as e:
+        check("a library of a newer version is refused, untouched", "newer version" in str(e), e)
+
+    # a library as 0.7.7 made it (format 1): its rows, tags and folders stay
+    import sqlite3
+    old_db = os.path.join(tmp, "old.db")
+    con = sqlite3.connect(old_db)
+    con.executescript("""CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
+        name TEXT, kind TEXT, size INTEGER, mtime REAL, added REAL, w INTEGER, h INTEGER, duration REAL,
+        positive TEXT, negative TEXT, seed INTEGER, steps INTEGER, cfg REAL, sampler TEXT, scheduler TEXT,
+        denoise REAL, models TEXT, loras TEXT, tags TEXT, has_workflow INTEGER, source_app TEXT);
+        CREATE TABLE roots (path TEXT PRIMARY KEY, added REAL);
+        CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+        INSERT INTO meta VALUES ('schema', '1');
+        CREATE VIRTUAL TABLE files_fts USING fts5(name, positive, negative, models, tags, tokenize='unicode61 remove_diacritics 2');""")
+    con.execute("INSERT INTO files (id, path, name, kind, positive, seed, models, loras, tags) VALUES (7, ?, 'a.png', 'image', 'old moss', 5, '[]', '[]', 'keep\nshow')",
+                (os.path.join(inp, "a1111.png"),))
+    con.execute("INSERT INTO files_fts (rowid, name, positive, negative, models, tags) VALUES (7, 'a png', 'old moss', '', '', 'keep show')")
+    con.execute("INSERT INTO roots VALUES (?, 1)", (extra,))
+    con.commit()
+    con.close()
+    for turn in ("opened", "opened again"):
+        L3 = lib.Library(old_db, {"input": inp})
+        r = L3.row(7)
+        check(f"an old library {turn}: rows, tags, folders kept, format brought up to date", r["seed"] == 5 and r["tags"] == ["keep", "show"]
+              and L3.search("moss")["total"] == 1 and L3.roots() == [extra] and L3._schema() == lib.SCHEMA and r["frames"] is None, r)
+        L3.close()
 
 # --- "only from this computer": a tunnel (Colab's cloudflared) also connects from 127.0.0.1
 import _pack  # noqa: E402,F401
@@ -238,6 +322,9 @@ check("this computer sees every file and its path", nl._shown(mine, True) == min
 check("another computer sees no added file, and no path", nl._shown(added, False) is None
       and nl._shown(mine, False) == {"path": "a.png", "name": "a.png"} and nl._shown(None, False) is None)
 nl._library = keep
+
+check("a big seed reaches the browser as text", nl._shown(dict(mine, seed=2 ** 64 - 1), True)["seed"] == str(2 ** 64 - 1)
+      and nl._shown(dict(mine, seed=5), True)["seed"] == 5)
 
 real = kst.reachable_from_outside
 try:
