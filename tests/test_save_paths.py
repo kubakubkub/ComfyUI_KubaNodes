@@ -80,7 +80,8 @@ with tempfile.TemporaryDirectory() as tmp:
     bridge.kst.get, bridge.shutil.which = get, which
     import inspect
     step("Blender never runs scripts stored in a file", inspect.signature(bridge.run_blender_script).parameters["autoexec"].default is False
-         and '"--disable-autoexec", "--python", SCRIPT, "--", "--serve"' in inspect.getsource(bridge._Worker))
+         and "--disable-autoexec" in bridge.blender_cmd("blender", "s.py", ["--serve"])
+         and 'blender_cmd(exe, SCRIPT, ["--serve"' in inspect.getsource(bridge._Worker) and "autoexec" not in inspect.getsource(bridge._Worker))
     step("blender_path: another program is refused", "is not blender" in raises(bridge.find_blender, other))
     step("blender_path: a network path is refused", "network path" in raises(bridge.find_blender, r"\\server\share\blender.exe"))
 

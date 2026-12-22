@@ -177,25 +177,32 @@ def source_time(segs, t):
             local = (t - s["start"]) * s["speed"]
             span = s["out"] - s["in"]
             if local >= span:
-                local = (local % span) if (s["fill"] == "loop" and span > 1e-9) else span
+                # a hold keeps the last frame before 'out' ('out' itself is the first frame that was cut off)
+                local = (local % span) if (s["fill"] == "loop" and span > 1e-9) else max(0.0, span - 1e-6)
             if s.get("reverse"):                              # backwards: the frame just before 'out' first
                 return k, max(s["in"], s["out"] - local - 1e-6)
             return k, s["in"] + local
     return None
 
 
-def frame_pick(ts, fps, frames, blend=False):
-    """Source time -> [(frame index, weight)]: the nearest frame, or the two around it when blending."""
+def frame_pick(ts, fps, frames, blend=False, out=None):
+    """Source time -> [(frame index, weight)]: the nearest frame, or the two around it when blending. out: where the
+    segment ends in the file (s): blending never mixes in a frame behind that cut."""
     x = ts * fps
     if not blend:
         return [(int(min(max(np.floor(x + 1e-6), 0), frames - 1)), 1.0)]
     i0 = int(min(max(np.floor(x + 1e-6), 0), frames - 1))
     a = float(min(max(x - i0, 0.0), 1.0))
-    i1 = min(i0 + 1, frames - 1)
+    last = frames - 1 if out is None else min(frames - 1, max(i0, int(np.floor((out - 1e-6) * fps + 1e-6))))
+    i1 = min(i0 + 1, last)
     return [(i0, 1.0)] if a < 1e-3 or i1 == i0 else [(i0, 1.0 - a), (i1, a)]
 
 
 # ------------------------------------------------------------------------------------------------ decode
+# every frame stands alone in these: a seek lands on the frame itself, no run-up is decoded
+INTRA_CODECS = ("prores", "dnxhd", "hap", "mjpeg", "v210", "rawvideo", "png")
+
+
 def _runs(idx, fps, gap_s=5.0):
     """Sorted frame indices -> runs decoded by one ffmpeg call each (a big gap = seek instead of decoding)."""
     idx = sorted(set(idx))
@@ -209,10 +216,48 @@ def _runs(idx, fps, gap_s=5.0):
     return runs + [cur]
 
 
+def _read_frames(args, shape, dt, first, n, want, name):
+    """Runs ffmpeg (raw frames on its stdout) and keeps the frames in `want` (first = the index of the first one):
+    one frame at a time, so frames in between (a sped-up clip) never pile up. -> ({index: frame}, the last frame
+    that came or None)."""
+    import threading
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    err = []
+    reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    out, last, spare = {}, None, None
+    try:
+        for i in range(first, first + n):
+            buf = np.empty(shape, dt) if spare is None else spare
+            view, at = memoryview(buf).cast("B"), 0
+            while at < len(view):
+                k = proc.stdout.readinto(view[at:])
+                if not k:
+                    break
+                at += k
+            if at < len(view):                                   # a short read = the end of the stream
+                break
+            spare = last if last is not None and i - 1 not in want else None      # a skipped frame's memory is used again
+            last = buf
+            if i in want:
+                out[i] = buf
+        proc.stdout.close()
+        code = proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    reader.join()
+    if code != 0:
+        raise RuntimeError(f"ffmpeg could not read {name}: " + b"".join(err).decode("utf-8", "replace")[-400:])
+    return out, last
+
+
 def decode(path, indices, size=None, info=None):
     """
     Frames `indices` of a video as {index: uint8 (h, w, 4) RGBA} at `size` (w, h; None = native). Decoded in
-    ascending runs with an accurate seek (a fast seek to 4 s before, then an exact one, as VHS does). Index k is
+    ascending runs with an accurate seek (a fast seek to 4 s before, then an exact one, as VHS does; codecs without
+    frames that depend on others are sought directly). Index k is
     the frame at time k / fps; variable-frame-rate files are put on that grid with ffmpeg's fps filter. Every
     requested index comes back (past the real end: the last frame).
     """
@@ -234,25 +279,19 @@ def decode(path, indices, size=None, info=None):
         start = max(0.0, (first - 0.25) / fps)
         if vfr:           # the fps grid must stay anchored at the file's own time 0: no input seek
             pre, post, vf = [], (["-ss", f"{start:.6f}"] if start > 0 else []), [f"fps={fps!r}"] + scale
+        elif info.get("codec") in INTRA_CODECS:
+            pre, post, vf = (["-ss", f"{start:.6f}"] if start > 0 else []), [], scale
         else:
             pre = ["-ss", f"{start - 4:.6f}"] if start > 4 else []
             post = ["-ss", "4"] if start > 4 else (["-ss", f"{start:.6f}"] if start > 0 else [])
             vf = scale
         args = [exe, "-v", "error", "-an"] + pre + dec + source(path) + post + (["-vf", ",".join(vf)] if vf else []) + \
                ["-frames:v", str(n), "-pix_fmt", pixfmt, "-f", "rawvideo", "-"]
-        res = _run(args)
-        if res.returncode != 0:
-            raise RuntimeError(f"ffmpeg could not read {os.path.basename(path)}: " + res.stderr.decode("utf-8", "replace")[-400:])
-        buf = np.frombuffer(res.stdout, np.uint8)
-        got = buf.size // (w * h * bpp)
-        frames = buf[:got * w * h * bpp].view(dt).reshape(got, h, w, 4)
-        want = set(run)
-        for j in range(got):
-            if first + j in want:
-                out[first + j] = frames[j]
-        if got:                                                  # a short read = the end of the stream
+        got, last = _read_frames(args, (h, w, 4), dt, first, n, set(run), os.path.basename(path))
+        out.update(got)
+        if last is not None:                                     # the stream ended early: its last frame
             for i in run:
-                out.setdefault(i, frames[got - 1])
+                out.setdefault(i, last)
     miss = [i for i in indices if i not in out]
     if miss:                                                     # runs that started past the real end
         have = sorted(out)
@@ -302,12 +341,24 @@ def mix(frames: dict, picks):
 
 
 # ------------------------------------------------------------------------------------------------ sound
+def audio_floats(res, path):
+    """The float samples of an ffmpeg run that decodes the sound of `path`. A failed run raises RuntimeError with
+    ffmpeg's last line, except for a file without a sound stream: that is silence."""
+    if res.returncode == 0:
+        return np.frombuffer(res.stdout[:len(res.stdout) // 4 * 4], np.float32)
+    lines = [x for x in res.stderr.decode("utf-8", "replace").splitlines() if x.strip()]
+    if any("does not contain any stream" in x for x in lines):
+        return np.zeros(0, np.float32)
+    raise RuntimeError(f"the sound of {os.path.basename(path)} could not be read: " + (lines[-1].strip() if lines else "ffmpeg failed"))
+
+
 def read_audio(path, t_in, dur, sr=44100):
-    """[2, S] float32 of the file from t_in for dur s (silence where the file has none)."""
+    """[2, S] float32 of the file from t_in for dur s (silence where the file has none, or has no sound at all).
+    RuntimeError when the file has sound and ffmpeg cannot read it."""
     n = max(0, int(round(dur * sr)))
     res = _run([ffmpeg_exe(), "-v", "error", "-ss", f"{max(0.0, t_in):.6f}", *source(path), "-t", f"{dur:.6f}", "-vn",
                 "-ac", "2", "-ar", str(sr), "-f", "f32le", "-"])
-    a = np.frombuffer(res.stdout, np.float32) if res.returncode == 0 else np.zeros(0, np.float32)
+    a = audio_floats(res, path)
     a = a[:a.size // 2 * 2].reshape(-1, 2).T
     out = np.zeros((2, n), np.float32)
     out[:, :min(n, a.shape[1])] = a[:, :n]
@@ -332,7 +383,11 @@ def layer_audio(segs, resolve, duration_s, sr=44100, volume=1.0):
         if a1 <= a0 or a0 >= n:
             continue
         span = s["out"] - s["in"]
-        clip = read_audio(path, s["in"], span, sr)
+        try:
+            clip = read_audio(path, s["in"], span, sr)
+        except RuntimeError as e:                              # this piece is silent, the others keep their sound
+            notes.append(str(e))
+            continue
         if s.get("reverse"):                                  # the sound plays backwards too
             clip = np.ascontiguousarray(clip[:, ::-1])
         need = a1 - max(a0, 0)

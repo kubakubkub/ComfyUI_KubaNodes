@@ -149,7 +149,11 @@ def _add_sound(sound, path, seg, sr, name, notes):
     a0, a1 = int(round(seg["start"] * sr)), min(n, int(round((seg["start"] + seg["length"]) * sr)))
     if a1 <= a0 or a0 >= n:
         return
-    clip = md.read_audio(path, seg["in"], seg["out"] - seg["in"], sr)
+    try:
+        clip = md.read_audio(path, seg["in"], seg["out"] - seg["in"], sr)
+    except RuntimeError as e:                              # said in the report, the rest of the show still renders
+        notes.append(str(e))
+        return
     if seg.get("reverse"):
         clip = np.ascontiguousarray(clip[:, ::-1])
     if seg["fill"] == "loop" and clip.shape[1]:

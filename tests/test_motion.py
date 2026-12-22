@@ -109,6 +109,9 @@ check("repeat: copy k shows the layer k * delay earlier, shifted by k * dx", abs
       str([q["x"] for q in R[:4]]))
 check("repeat: copies carry no repeat of their own, render parses them", not any(b.get("type") == "repeat" for b in R[1]["motion"])
       and len(rd.parse(rd.animate(rdoc, 1.0))["layers"]) == 5)
+nosize = mo.repeat_apply({"x": 10, "y": 10}, {"type": "repeat", "count": 3, "dx": 100, "dy": 0}, 1)
+check("repeat: a picture without a size keeps its own size in the copies (not 1 px)", not nosize.get("w") and not nosize.get("h")
+      and nosize["x"] == 110, str(nosize))
 ring = [mo.repeat_offsets({"layout": "radial", "count": 4, "radius": 100, "orient": True}, k) for k in range(4)]
 check("repeat ring: a quarter turn per copy", abs(ring[1][0] + 100) < 1e-9 and abs(ring[1][1] - 100) < 1e-9 and abs(ring[2][0] + 200) < 1e-9 and ring[1][2] == 90)
 check("animate leaves the document alone", doc["layers"][0]["x"] == 100 and doc["layers"][0]["w"] == 50)

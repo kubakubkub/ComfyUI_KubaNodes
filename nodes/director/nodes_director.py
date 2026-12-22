@@ -203,7 +203,7 @@ except Exception:  # noqa: BLE001
 def _doc_sources(doc, known):
     """Sources a document refers to: the run's inputs plus imported / painted files from input/."""
     sources = dict(known)
-    for L in doc.get("layers", []) if isinstance(doc, dict) else []:
+    for L in doc.get("layers") or [] if isinstance(doc, dict) else []:
         src = str(L.get("source") or "")
         if src.startswith("file:") and src not in sources:
             img = _load_input_file(src[5:])
@@ -231,6 +231,52 @@ def _projector_image(doc, layer_id, source, base, sources, labels, table, mask_c
             sub.append({"id": "__base", "kind": "base", "visible": False})
     return rd.render({"version": 1, "layers": sub, "timeline": doc.get("timeline") or {}}, base, sources, labels, table,
                      image_only=True, mask_cache=mask_cache)["image"]
+
+
+def _repeat_sizes(doc, sources):
+    """A repeated layer without a size has its picture's own: written in, so that its copies scale from it."""
+    for L in doc.get("layers") or []:
+        if not mo.repeat_of(L.get("motion") if isinstance(L.get("motion"), list) else None) or L.get("kind", "image") != "image":
+            continue
+        if L.get("w") and L.get("h"):
+            continue
+        src = sources.get(str(L.get("source") or ""))
+        try:
+            path = _video_path(L) if src is None else None
+            w, h = (src.shape[1], src.shape[0]) if src is not None else [md.probe(path)[k] for k in ("w", "h")] if path else (0, 0)
+        except (OSError, ValueError, RuntimeError):
+            continue                                  # said where the layer is read
+        part = rd._crop(L.get("crop")) if src is not None else None
+        if part and w:
+            x0, y0, x1, y1 = rd.crop_px(part, w, h)
+            w, h = x1 - x0, y1 - y0
+        L["w"], L["h"] = L.get("w") or w, L.get("h") or h
+
+
+def _still_masks(layer_masks, H, W, doc):
+    """The render's layer masks as one MASK batch: a mask per layer of the document (the copies of a repeated layer
+    together in one) -> (masks, notes). Never more than MASK_BYTES."""
+    ids = {str(L.get("id")) for L in (doc or {}).get("layers") or [] if isinstance(L, dict)}
+    groups, names, notes = {}, {}, []
+    for lid, name, box, crop in layer_masks:
+        own = lid.rsplit("~", 1)[0]
+        own = own if lid not in ids and own in ids else lid
+        groups.setdefault(own, []).append((box, crop))
+        names.setdefault(own, name)
+    copies = [names[g] for g, v in groups.items() if len(v) > 1]
+    if copies:
+        notes.append(f"layer_masks: the copies of {', '.join(copies)} are one mask per layer")
+    keep = list(groups)[:max(1, int(MASK_BYTES // (4 * W * H)))]
+    if len(keep) < len(groups):
+        notes.append(f"layer_masks: the first {len(keep)} of {len(groups)} layers only (more would need over "
+                     f"{MASK_BYTES / 2 ** 30:.0f} GB); left out: {', '.join(names[g] for g in list(groups)[len(keep):])}")
+    masks = torch.zeros((max(1, len(keep)), H, W))
+    for j, g in enumerate(keep):
+        for (x0, y0, x1, y1), crop in groups[g]:
+            masks[j, y0:y1, x0:x1] += torch.from_numpy(crop)       # shares of what is seen: they never add up past 1
+        if len(groups[g]) > 1:
+            masks[j].clamp_(0, 1)
+    return masks, notes
 
 
 def _input_path(name):
@@ -379,6 +425,24 @@ def _layer_refs(doc):
     return ref
 
 
+class _FrameSources(dict):
+    """A frame's sources whose video and light pictures are only made when a layer asks for them ({key: function}):
+    a frame of many layers never holds all of them at once."""
+
+    def __init__(self, base, make):
+        super().__init__(base)
+        self.make = make
+
+    def __contains__(self, k):
+        return k in self.make or super().__contains__(k)
+
+    def __getitem__(self, k):
+        return self.make[k]() if k in self.make else super().__getitem__(k)
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+
+
 class MediaFrames:
     """
     The frames video layers show in a set of animated documents: {frame i: (doc_i, t_i)} with placements at
@@ -392,6 +456,7 @@ class MediaFrames:
 
     def __init__(self, docs_times: dict, scale: float, notes: list):
         self.frames, self.use, self.hidden, self.size = {}, {}, set(), {}
+        self.at = {}                                   # frame i -> [(layer id, path, picks)]: use, by frame
         plan, empty = {}, set()
         for i, (d, t) in docs_times.items():
             refs = _layer_refs(d)
@@ -418,11 +483,13 @@ class MediaFrames:
                     if not L.get("w") or not L.get("h"):     # native size, like images without a box
                         L["w"], L["h"] = info["w"] * scale, info["h"] * scale
                     p["bw"], p["bh"] = max(p["bw"], abs(float(L["w"]))), max(p["bh"], abs(float(L["h"])))
-                    self.use[(i, lid)] = (path, md.frame_pick(at[1], info["fps"], info["frames"], p["blend"]))
+                    self.use[(i, lid)] = (path, md.frame_pick(at[1], info["fps"], info["frames"], p["blend"],
+                                                                      out=p["segs"][at[0]]["out"]))
                 except (OSError, ValueError, RuntimeError, ArithmeticError) as e:
                     notes.append(f"{L.get('name') or lid}: {e}".split("\n")[0])
                     (empty if lid in refs else self.hidden).add((i, lid))
         for (i, lid), (path, picks) in self.use.items():
+            self.at.setdefault(i, []).append((lid, path, picks))
             info = md.probe(path)
             p = plan[lid]
             self.size[(i, lid)] = (max(2, min(info["w"], int(np.ceil(p["bw"])))), max(2, min(info["h"], int(np.ceil(p["bh"])))))
@@ -442,10 +509,9 @@ class MediaFrames:
     def decode(self, frames):
         """What these timeline frames need, decoded -> {(path, size): {index: frame}} (changes nothing: safe in a
         helper thread while the previous window composes). Several files decode in parallel (one ffmpeg each)."""
-        want = set(frames)
         need = {}
-        for (i, lid), (path, picks) in self.use.items():
-            if i in want:
+        for i in frames:
+            for lid, path, picks in self.at.get(i, ()):
                 need.setdefault((path, self.size[(i, lid)]), set()).update(ix for ix, _ in picks)
         if len(need) < 2:
             return {(path, size): md.decode(path, sorted(idx), size) for (path, size), idx in need.items()}
@@ -453,6 +519,14 @@ class MediaFrames:
         with ThreadPoolExecutor(max_workers=min(4, len(need))) as pool:
             futs = {k_: pool.submit(md.decode, k_[0], sorted(idx), k_[1]) for k_, idx in need.items()}
             return {k_: f.result() for k_, f in futs.items()}
+
+    def window(self, budget, most=50):
+        """How many timeline frames to decode at a time, so that two windows stay inside `budget` bytes."""
+        per = 0
+        for i, uses in self.at.items():
+            per = max(per, sum(w * h * (8 if md.probe(path).get("bits", 8) > 8 else 4) * len(picks)
+                               for lid, path, picks in uses for w, h in [self.size[(i, lid)]]))
+        return most if not per else int(min(max(budget // (2 * per), 4), most))
 
     def use_window(self, frames, decoded):
         """Make a decode(frames) result the current window (the previous one is freed)."""
@@ -465,23 +539,51 @@ class MediaFrames:
         self.frames = {}                               # free the old window before decoding the new one
         return self.use_window(frames, self.decode(frames))
 
-    def sources(self, i, base: dict) -> dict:
-        """base sources + this frame's video frames (load() the frame first; the still loads itself)."""
+    def sources(self, i, base: dict, lazy=False) -> dict:
+        """base sources + this frame's video frames (load() the frame first; the still loads itself). lazy: each
+        picture is made when it is asked for (_FrameSources)."""
         if i not in self.loaded:
             self.load([i])
+        make = {f"media:{lid}": (lambda path=path, lid=lid, picks=picks: md.mix(self.frames[(path, self.size[(i, lid)])], picks))
+                for lid, path, picks in self.at.get(i, ())}
         out = dict(base)
         out["media:none"] = self.EMPTY
-        for (j, lid), (path, picks) in self.use.items():
-            if j == i:
-                out[f"media:{lid}"] = md.mix(self.frames[(path, self.size[(j, lid)])], picks)
+        if lazy:
+            return _FrameSources(out, make)
+        out.update({k: f() for k, f in make.items()})
         return out
 
 
+SWITCH_S = 0.005                   # a layer switched on or off by a key: its sound ramps this long (no click)
+
+
+def visible_gate(L, duration_s, fps, sr):
+    """How loud a layer's sound is by its keyframed visibility: [S] 0..1, evaluated per frame like the picture. None
+    when 'visible' has no keys (its value is then the same all the time)."""
+    keys = rd.sorted_keys((L.get("anim") or {}).get("visible") if isinstance(L.get("anim"), dict) else None)
+    if not keys:
+        return None
+    mode = mo.loop_modes(L.get("motion") if isinstance(L.get("motion"), list) else []).get("visible")
+    kv = lambda ks, t: rd.key_value(ks, t, True)      # noqa: E731
+    on = [bool(mo.keyed(keys, i / fps, mode, kv)) for i in range(max(1, int(np.ceil(duration_s * fps))))]
+    at, val = [0.0], [float(on[0])]
+    for i in range(1, len(on)):
+        if on[i] != on[i - 1]:
+            at += [i / fps, i / fps + SWITCH_S]
+            val += [float(on[i - 1]), float(on[i])]
+    return np.interp(np.arange(int(round(duration_s * sr))) / sr, at, val).astype(np.float32)
+
+
 def media_audio(doc, duration_s, sr):
-    """The sound of all visible video layers ([2, S]) and notes."""
+    """The sound of all visible video layers ([2, S]) and notes. A layer whose visibility has keys sounds while its
+    picture shows."""
     track, notes = np.zeros((2, int(round(duration_s * sr))), np.float32), []
-    for L in (doc or {}).get("layers", []):
-        if _video_path(L) is None or L.get("visible") is False:
+    fps = rd.timeline(doc)["fps"]
+    for L in (doc or {}).get("layers") or []:
+        if _video_path(L) is None:
+            continue
+        gate = visible_gate(L, duration_s, fps, sr)
+        if (L.get("visible") is False) if gate is None else not gate.any():
             continue
         m = L.get("media") if isinstance(L.get("media"), dict) else {}
         vol = float(m.get("volume", 1.0)) if isinstance(m.get("volume", 1.0), (int, float)) else 1.0
@@ -490,7 +592,7 @@ def media_audio(doc, duration_s, sr):
         try:
             segs = md.segments(m, md.probe(_video_path(L))["duration"])
             t, n_ = md.layer_audio(segs, lambda s, L=L: _video_path(L, s), duration_s, sr, vol)
-            track += t[:, :track.shape[1]]
+            track += t[:, :track.shape[1]] if gate is None else t[:, :track.shape[1]] * gate
             notes += n_
         except (OSError, ValueError, RuntimeError, ArithmeticError) as e:
             notes.append(f"{L.get('name')}: sound not read ({str(e).splitlines()[0]})")
@@ -665,6 +767,59 @@ def timeline_audio(doc, sample_rate=44100):
     return {"waveform": out, "sample_rate": int(sr)}, note
 
 
+MEDIA_BYTES = 8 << 30              # decoded video frames in RAM at a time (two windows), at most
+MASK_BYTES = 8 << 30               # the still's layer_masks output, at most
+
+
+def _free_ram():
+    """Free RAM in bytes (None when unknown)."""
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _check_frames_ram(n, w, h):
+    """Says so before anything is rendered when the frames output cannot fit into the free RAM."""
+    need, free = n * w * h * 12, _free_ram()
+    if free is not None and need > 0.9 * free and _SEQ_CACHE:
+        _SEQ_CACHE.clear()                            # the frames of earlier runs go first
+        free = _free_ram()
+    if free is not None and need > 0.9 * free:
+        raise ValueError(f"kubakub director: all {n} frames at {w}x{h} need about {need / 2 ** 30:.0f} GB of RAM, "
+                         f"{free / 2 ** 30:.0f} GB are free. Lower sequence_scale or shorten the timeline, or turn "
+                         "frames off and use export: it writes frame by frame and has no such limit.")
+
+
+def _workers(docs, w, h):
+    """How many frames are composed at the same time: up to 8, fewer when they would not fit into the free RAM."""
+    most, free = max(1, min(8, (os.cpu_count() or 4) - 2)), _free_ram()
+    if free is None:
+        return most
+    held = 0                                          # layers a frame keeps while it is composed: the masks of others
+    for d in docs:
+        held = max(held, len({str(L["mask"].get("by") or "") + (str(k) if L["mask"].get("by") == "below" else "")
+                              for k, L in enumerate(d.get("layers") or []) if isinstance(L, dict) and isinstance(L.get("mask"), dict)
+                              and L["mask"].get("by") and L.get("visible") is not False}))
+    per = w * h * (160 + 16 * held)                   # the frame, one layer with its warp and effects, the finished frame
+    return int(min(max(0.6 * free // max(1, per), 1), most))
+
+
+def _frame_key(d, media, lights):
+    """What frame document d looks like, without the time -> a hash: two frames with the same key have the same pixels.
+    None when that is not certain: a layer reads the time itself (grain, a shader fill, a stagger)."""
+    refs = _layer_refs(d)
+    for L in d.get("layers") or []:
+        if not isinstance(L, dict) or (L.get("visible") is False and str(L.get("id")) not in refs):
+            continue
+        fx = L.get("fx") if isinstance(L.get("fx"), dict) else {}
+        if fx.get("grain") or rd.is_shader(L) or any(isinstance(b, dict) and b.get("type") == "stagger" for b in L.get("motion") or []):
+            return None
+    tl = {k: v for k, v in (d.get("timeline") or {}).items() if k != "time"}
+    return hashlib.sha1(json.dumps([{**d, "timeline": tl}, media, lights], sort_keys=True, default=str).encode("utf-8", "replace")).digest()
+
+
 def _render_sequence(doc, base, sources, labels, table, scene, W, H, scale, notes, skip_h3=False, pmask=None, sink=None, want_alpha=False,
                      light_scale=1.0):
     """
@@ -675,8 +830,9 @@ def _render_sequence(doc, base, sources, labels, table, scene, W, H, scale, note
     rendered frames stands in for them.
     sink(i, rgb, alpha): the export - every frame is handed over in order as soon as it is composed, nothing is kept
     (frames is then None). alpha: the base is left out and alpha = what the layers cover (x projection mask).
-    A sink with prep(i, rgb, alpha) / put(item) (export.Writer): prep runs in the render pool (quantise, PNG encode),
-    put gets the results in order, so rendering and encoding overlap.
+    A sink with prep(i, rgb, alpha) / put(item) / again(i, src, item) (export.Writer): prep runs in the render pool
+    (quantise, PNG encode), put gets the results in order, so rendering and encoding overlap; again() stands in for
+    prep when frame i has the same pixels as frame src.
     """
     t0 = time.perf_counter()
     tl = rd.timeline(doc)
@@ -686,10 +842,17 @@ def _render_sequence(doc, base, sources, labels, table, scene, W, H, scale, note
     wt, ht = max(16, round(W * scale)), max(16, round(H * scale))
     ws, hs = wt - wt % 2, ht - ht % 2
     sc = wt / W
+    if sink is None:
+        _check_frames_ram(n, ws, hs)                  # before hours of light renders, not after them
     base_s = (cv2.resize(base, (wt, ht), interpolation=cv2.INTER_AREA) if (wt, ht) != (W, H) else base)[:hs, :ws]
     labels_s = None if labels is None else (cv2.resize(labels, (wt, ht), interpolation=cv2.INTER_NEAREST) if (wt, ht) != (W, H) else labels)[:hs, :ws]
+    import comfy.model_management
     mctx = motion_context(doc)
-    docs = [rd.scale_doc(rd.animate(doc, i / fps, mctx), sc) for i in range(n)]
+    doc = {k: v for k, v in doc.items() if k != "tracks"}      # the behaviours read them from mctx: not copied into every frame
+    docs = []
+    for i in range(n):
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        docs.append(rd.scale_doc(rd.animate(doc, i / fps, mctx), sc))
     hidden = set(kf.hidden_frames(doc, n, fps)) if skip_h3 and sink is None else set()
     shown = [i for i in range(n) if i not in hidden]
     if want_alpha:                                    # an export with alpha: the layers without the base
@@ -698,14 +861,15 @@ def _render_sequence(doc, base, sources, labels, table, scene, W, H, scale, note
                 if isinstance(q, dict) and q.get("kind") == "base":
                     q["visible"] = False
     mf = MediaFrames({i: (docs[i], i / fps) for i in shown}, sc, notes)         # video layers: planned once
-    WIN = 50                                          # frames decoded at a time (~2 s): bounded memory at any size
+    # frames decoded at a time: 50 (~2 s), fewer when the video frames are big (bounded memory at any size)
+    WIN = mf.window(min(MEDIA_BYTES, (_free_ram() or 4 * MEDIA_BYTES) // 4))
     windows = [shown[k:k + WIN] for k in range(0, len(shown), WIN)]
     mask_cache = {}                                   # region masks: labels and selectors are the same for every frame
     pm_s = None if pmask is None else (cv2.resize(pmask, (wt, ht), interpolation=cv2.INTER_AREA) if (wt, ht) != (W, H) else pmask)[:hs, :ws]
     lights = {}                                       # layer id -> [reader or None per frame]
     reports = []
     from concurrent.futures import ThreadPoolExecutor   # numpy / opencv release the GIL: frames in parallel
-    workers = max(1, min(8, (os.cpu_count() or 4) - 2))
+    workers = _workers(docs, ws, hs)
     pool = ThreadPoolExecutor(max_workers=workers)
     helper = ThreadPoolExecutor(max_workers=1)        # decodes the next window of video frames in the background
     try:
@@ -728,41 +892,58 @@ def _light_needs(d, lid):
 def _sequence_body(doc, docs, n, fps, windows, shown, hidden, mf, sources, base_s, labels_s, table, scene, wt, ht, ws,
                    hs, pm_s, mask_cache, lights, reports, notes, sink, want_alpha, pool, helper, workers, t0, light_scale=1.0):
     """_render_sequence after the planning: light layers (inputs prepared in the pool), then the frames."""
+    import functools
+    import comfy.model_management
     from ..scene3d.nodes_scene3d import relight_sequence
     from ...kubakub.scene3d import scene_view as sv
-    for L in reversed(doc.get("layers", [])):
+    stop = comfy.model_management.throw_exception_if_processing_interrupted
+    light_is = {}                                     # layer id -> {frame: what its light picture is} (_frame_key)
+
+    def light_picture(readers, i):
+        rgb, alpha = readers[i]()
+        return np.concatenate([rgb, alpha[..., None]], -1)
+
+    def frame_sources(i):
+        """The frame's sources: its video and light pictures are made when a layer needs them."""
+        src_i = mf.sources(i, sources, lazy=True)
+        for other, readers in lights.items():
+            if readers[i] is not None:                # read once per frame (several layers may react to it)
+                src_i.make[f"light:{other}"] = functools.lru_cache(1)(functools.partial(light_picture, readers, i))
+        return src_i
+
+    for L in reversed(doc.get("layers") or []):
         if not isinstance(L, dict) or L.get("kind") != "light":
             continue
         lid = str(L.get("id"))
         if scene is None:
             notes.append(f"light '{L.get('name') or lid}': connect a scene to render it")
             continue
-        todo, work = [], []
+        todo = [i for i in shown if _light_needs(docs[i], lid) is not None]
 
         def light_input(i, lid=lid):
             """(rig, emission, projector picture) of frame i: glow masks and the cast image, prepared in the pool."""
             d = docs[i]
             rig = sv.rig_from_doc(_light_needs(d, lid).get("light"))
-            src_i = mf.sources(i, sources)
-            for other, readers in lights.items():
-                if readers[i] is not None:
-                    rgb, alpha = readers[i]()
-                    src_i[f"light:{other}"] = np.concatenate([rgb, alpha[..., None]], -1)
+            src_i = frame_sources(i)
             emission = rd.glow_masks(d, rig, src_i, labels_s, table, ws, hs)
             cast = _projector_image(d, lid, rig["projector"]["source"], base_s, src_i, labels_s, table, mask_cache) if rig["projector"]["on"] else None
             return rig, emission, cast
 
-        for win in windows:
-            need = [i for i in win if _light_needs(docs[i], lid) is not None]
-            if not need:
-                continue
-            if not set(need) <= mf.loaded:            # this window of video frames (glow / projector may use them)
-                mf.load(win)
-            todo += need
-            work += list(exm.ordered(pool, light_input, need, 2 * workers))
+        def light_inputs(wanted=frozenset(todo), light_input=light_input):
+            """The inputs one after the other: each is a file of the render job before the next ones are made."""
+            for win in windows:
+                need = [i for i in win if i in wanted]
+                if not need:
+                    continue
+                if not set(need) <= mf.loaded:        # this window of video frames (glow / projector may use them)
+                    mf.load(win)
+                for got in exm.ordered(pool, light_input, need, 2 * workers):
+                    stop()
+                    yield got
+
         readers = [None] * n
-        if work:
-            got, rep = relight_sequence(scene, work, size=(wt, ht), scale=float(light_scale))    # the still's framing, cropped below
+        if todo:
+            got, rep = relight_sequence(scene, light_inputs(), size=(wt, ht), scale=float(light_scale))    # the still's framing, cropped below
             reports.append(f"light '{L.get('name') or lid}': {rep}")
             transparent = {i: sv.rig_from_doc(next(q for q in docs[i]["layers"] if str(q.get("id")) == lid).get("light"))["background"] == "transparent" for i in todo}
             for i, r in zip(todo, got):
@@ -771,17 +952,13 @@ def _sequence_body(doc, docs, n, fps, windows, shown, hidden, mf, sources, base_
                     rgb, alpha = rgb[:hs, :ws], alpha[:hs, :ws]
                     return rgb, (alpha if tr else np.ones_like(alpha))
                 readers[i] = read
+                light_is.setdefault(lid, {})[i] = (id(r), transparent[i])     # frames with one render share its reader
         lights[lid] = readers
     frames = None if sink is not None else np.zeros((n, hs, ws, 3), np.float32)
     prep = getattr(sink, "prep", None)
 
     def compose(i):
-        src_i = mf.sources(i, sources)
-        for lid, readers in lights.items():
-            if readers[i] is not None:
-                rgb, alpha = readers[i]()
-                src_i[f"light:{lid}"] = np.concatenate([rgb, alpha[..., None]], -1)
-        rr = rd.render(docs[i], base_s, src_i, labels_s, table, image_only=True, mask_cache=mask_cache, frame_seed=i, with_alpha=want_alpha)
+        rr = rd.render(docs[i], base_s, frame_sources(i), labels_s, table, image_only=True, mask_cache=mask_cache, frame_seed=i, with_alpha=want_alpha)
         img, a = rr["image"], rr.get("alpha")
         if pm_s is not None:
             img = pmk.apply(img, pm_s)
@@ -792,23 +969,45 @@ def _sequence_body(doc, docs, n, fps, windows, shown, hidden, mf, sources, base_
             return prep(i, img, a) if prep else (img, a)
         frames[i] = img
 
+    def key_of(i):
+        media = [(lid, path, picks, mf.size[(i, lid)]) for lid, path, picks in mf.at.get(i, ())]
+        return _frame_key(docs[i], media, {lid: seen.get(i) for lid, seen in light_is.items()})
+
     nxt = helper.submit(mf.decode, windows[0]) if windows else None
-    import comfy.model_management
+    last_key, src, got, same = None, None, None, 0     # the frame before: its key, the frame its pixels were made for, them
     for k_, win in enumerate(windows):                # a window of video frames: compose it, free it
-        comfy.model_management.throw_exception_if_processing_interrupted()
+        stop()
         decoded = nxt.result()
         mf.frames = {}                                # the previous window goes before the next one is decoded
         mf.use_window(win, decoded)
         decoded = None
         # the next window decodes (ffmpeg) while this one composes: at most two windows in RAM
         nxt = helper.submit(mf.decode, windows[k_ + 1]) if k_ + 1 < len(windows) else None
+        fresh = []                                    # frames to compose: not those that look like the one before (a hold)
+        for i in win:
+            key = key_of(i)
+            if key is None or key != last_key:
+                fresh.append(i)
+            last_key = key
+        new = set(fresh)
         # streamed in order: frame k goes to the file while the next ones render (no window of frames in RAM)
-        for i, got in zip(win, exm.ordered(pool, compose, win, 2 * workers)):
+        made = exm.ordered(pool, compose, fresh, 2 * workers)
+        for i in win:
+            stop()
+            if i in new:
+                src, got = i, next(made)
+            else:
+                same += 1
+                if frames is not None:
+                    frames[i] = frames[src]
+                elif prep:
+                    got = sink.again(i, src, got)
             if prep:
                 sink.put(got)
             elif sink is not None:
                 sink(i, *got)
-        got = None
+    if same:
+        reports.append(f"{same} frames look like the one before them (nothing moves): not rendered again")
     if sink is not None:
         return None, fps, f"export: {n} frames at {ws}x{hs}, {fps} fps, {time.perf_counter() - t0:.1f} s" + "".join("\n" + r for r in reports)
     for i in sorted(hidden):                          # H3 replaces these: a dissolve between the rendered neighbours
@@ -824,7 +1023,18 @@ def _sequence_body(doc, docs, n, fps, windows, shown, hidden, mf, sources, base_
 
 def _export_dir(name):
     safe = re.sub(r"[^\w.\-]+", "_", name).strip("_") or "director"
-    return os.path.join(folder_paths.get_output_directory(), "kubakub_director", f"{safe}_{time.strftime('%Y%m%d-%H%M%S')}"), safe
+    out = first = os.path.join(folder_paths.get_output_directory(), "kubakub_director", f"{safe}_{time.strftime('%Y%m%d-%H%M%S')}")
+    k = 2
+    while os.path.exists(out):                        # two exports in the same second: a folder each
+        out, k = f"{first}_{k}", k + 1
+    return out, safe
+
+
+def _stopped_export(writer):
+    """An export that failed or was stopped: nothing under the final names; says what is left of it."""
+    left = writer.abort()
+    if left:
+        log.warning("[KUBA export] %s", left)
 
 
 def _export(fmt, scale, alpha, name, doc, base, sources, labels, table, scene, W, H, pmask, audio, written=None):
@@ -841,8 +1051,10 @@ def _export(fmt, scale, alpha, name, doc, base, sources, labels, table, scene, W
     try:
         _, _, rep = _render_sequence(json.loads(json.dumps(doc)), base, sources, labels, table, scene, W, H, scale, notes,
                                      skip_h3=False, pmask=pmask, sink=writer, want_alpha=alpha)
-    finally:
-        files = writer.close()
+    except BaseException:
+        _stopped_export(writer)
+        raise
+    files = writer.close()
     if written is not None:
         written += [out_dir, *files]
     size = sum(os.path.getsize(os.path.join(dp, f)) for p_ in files for dp, _, fs in (os.walk(p_) if os.path.isdir(p_) else [(os.path.dirname(p_), None, [os.path.basename(p_)])]) for f in fs)
@@ -901,7 +1113,7 @@ def file_stamps(doc):
     pmp = _local_file(pmsrc[5:]) if pmsrc.startswith("path:") else _input_path(pmsrc[5:]) if pmsrc.startswith("file:") else None
     if pmp:                                       # the mask file can change on disk without the document changing
         out.append(_stamp(f"pm|{pmsrc}", pmp))
-    for L in doc.get("layers", []):
+    for L in doc.get("layers") or []:
         src = str(L.get("source") or "")
         refs = [src] + [str(s.get("file") or "") for s in ((L.get("media") or {}).get("segments") or []) if isinstance(s, dict)]
         for ref in refs:                          # images in input/, videos in input/ or linked by path
@@ -916,7 +1128,7 @@ def file_stamps(doc):
 
 def _hdri_stamps(doc):
     out = []
-    for L in (doc or {}).get("layers", []) if isinstance(doc, dict) else []:
+    for L in (doc or {}).get("layers") or [] if isinstance(doc, dict) else []:
         f = str(((L.get("light") if isinstance(L, dict) and isinstance(L.get("light"), dict) else {}) or {}).get("hdri_file") or "")
         p = _local_file(f) or (_input_path(f) if f else None)
         if p:
@@ -1230,8 +1442,10 @@ class KUBA_Export(io.ComfyNode):
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for got in exm.ordered(pool, prep, range(n), 2 * workers):
                     writer.put(got)
-        finally:
-            files = writer.close()
+        except BaseException:
+            _stopped_export(writer)
+            raise
+        files = writer.close()
         rep = f"{exm.FORMATS[format]['label']}: {n} frames {w - w % 2}x{h - h % 2} -> {out_dir} ({time.perf_counter() - t0:.0f} s)"
         log.info("[KUBA export] %s", "; ".join([rep, *notes]))
         return io.NodeOutput("\n".join([rep, *notes, *files]), out_dir, "\n".join(files))
@@ -1242,7 +1456,7 @@ def _light_layer(doc, layer_id, sources, labels, table, W, H, scene, scale=None,
     """Relight one light layer of the document -> (rgba at out_size or W x H, report). Glow masks always at W x H."""
     from ..scene3d.nodes_scene3d import relight_scene
     from ...kubakub.scene3d import scene_view as sv
-    raw = next((L for L in doc.get("layers", []) if isinstance(L, dict) and str(L.get("id")) == layer_id), None)
+    raw = next((L for L in doc.get("layers") or [] if isinstance(L, dict) and str(L.get("id")) == layer_id), None)
     if raw is None or raw.get("kind") != "light":
         raise ValueError(f"no light layer '{layer_id}' in the document")
     rig = sv.rig_from_doc(raw.get("light"))
@@ -1261,11 +1475,11 @@ def _preview_light(uid, last, doc, layer_id, px, samples, projector=None):
     doc = json.loads(json.dumps(doc))
     if _TRACKS.get(uid) and not doc.get("tracks"):
         doc["tracks"] = _TRACKS[uid]
-    if any(isinstance(L, dict) and L.get("motion") for L in doc.get("layers", [])):
+    if any(isinstance(L, dict) and L.get("motion") for L in doc.get("layers") or []):
         doc = rd.animate(doc, rd.timeline(doc)["time"], motion_context(doc))   # behaviours at the playhead, as the node renders
     media_notes = []                                    # video layers at the playhead (glow / projector 'layer:<video>')
     sources = MediaFrames({0: (doc, rd.timeline(doc)["time"])}, 1.0, media_notes).sources(0, sources)
-    for L in doc.get("layers", []):                     # background removed on apply: glow with the cutout
+    for L in doc.get("layers") or []:                     # background removed on apply: glow with the cutout
         cut = str(L.get("source") or "") + "#nobg"
         if L.get("remove_bg") and cut in sources:
             L["source"] = cut
@@ -1353,6 +1567,41 @@ def unused_files(open_text="", min_age_s=86400):
     return sorted((n, s) for n, s in found.items() if n not in used)
 
 
+# the picture work of the routes: run in a helper thread, so the server keeps answering
+
+def _bg_mask_file(path):
+    """The foreground mask of a picture as a temp PNG -> its name in temp/kuba_director/masks."""
+    img = imio.imread(path, cv2.IMREAD_COLOR)
+    out_dir = os.path.join(folder_paths.get_temp_directory(), "kuba_director", "masks")
+    os.makedirs(out_dir, exist_ok=True)
+    fn = hashlib.sha1(np.ascontiguousarray(img).tobytes() + str(img.shape).encode()).hexdigest()[:16] + ".png"
+    if not os.path.isfile(os.path.join(out_dir, fn)):              # same pixels: the mask made last time
+        from ...kubakub.director import bg
+        mask = bg.mask_for(cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255)
+        imio.imwrite(os.path.join(out_dir, fn), np.clip(mask * 255 + 0.5, 0, 255).astype(np.uint8))
+    return fn
+
+
+def _data_url_rgb(data):
+    """A picture sent as a data URL -> RGB float, or None when it cannot be read."""
+    import base64
+    img = cv2.imdecode(np.frombuffer(base64.b64decode(data.split(",", 1)[-1]), np.uint8), cv2.IMREAD_COLOR)
+    return None if img is None else cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+
+
+def _pmask_preview(doc, last, uid, pw, ph, notes):
+    """The projection mask at the window's preview size as a temp PNG -> its name, or None (no mask, see notes)."""
+    m = projection_mask(doc, last["scene"], last["W"], last["H"], notes)
+    if m is None:
+        return None
+    png = np.clip(cv2.resize(m, (pw, ph), interpolation=cv2.INTER_AREA) * 255 + 0.5, 0, 255).astype(np.uint8)
+    out_dir = os.path.join(folder_paths.get_temp_directory(), "kuba_director", uid)
+    os.makedirs(out_dir, exist_ok=True)
+    fn = f"pmask_{hashlib.sha1(png.tobytes()).hexdigest()[:12]}.png"
+    imio.imwrite(os.path.join(out_dir, fn), png)
+    return fn
+
+
 def _register_routes():
     """POST /kubakub/director/remove_bg {image: {filename, subfolder, type}} -> the foreground mask (temp PNG)."""
     try:
@@ -1369,15 +1618,7 @@ def _register_routes():
             path = save_paths.inside(root, os.path.join(str(ref.get("subfolder") or ""), str(ref.get("filename") or "")))
             if not path:
                 return web.json_response({"error": "image not found"}, status=404)
-            img = imio.imread(path, cv2.IMREAD_COLOR)
-            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
-            out_dir = os.path.join(folder_paths.get_temp_directory(), "kuba_director", "masks")
-            os.makedirs(out_dir, exist_ok=True)
-            fn = hashlib.sha1(rgb.tobytes()).hexdigest()[:16] + ".png"
-            if not os.path.isfile(os.path.join(out_dir, fn)):      # same pixels: the mask made last time
-                from ...kubakub.director import bg
-                mask = await asyncio.get_running_loop().run_in_executor(None, bg.mask_for, rgb)
-                imio.imwrite(os.path.join(out_dir, fn), np.clip(mask * 255 + 0.5, 0, 255).astype(np.uint8))
+            fn = await asyncio.get_running_loop().run_in_executor(None, _bg_mask_file, path)
             return web.json_response({"mask": {"filename": fn, "subfolder": "kuba_director/masks", "type": "temp"}})
         except Exception as e:  # noqa: BLE001
             log.exception("[KUBA director] remove_bg failed")
@@ -1403,14 +1644,11 @@ def _register_routes():
             samples = int(min(max(float(body.get("samples") or 16), 1), 1024))
             projector = None
             data = str(body.get("projector") or "")            # the window's own composite of what is cast (PNG data URL)
-            if data:
-                import base64
-                raw = np.frombuffer(base64.b64decode(data.split(",", 1)[-1]), np.uint8)
-                img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-                if img is None:
-                    return web.json_response({"error": "projector image could not be read"}, status=400)
-                projector = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
             loop = asyncio.get_running_loop()
+            if data:
+                projector = await loop.run_in_executor(None, _data_url_rgb, data)
+                if projector is None:
+                    return web.json_response({"error": "projector image could not be read"}, status=400)
             async with _RELIGHT_LOCK:                 # one Blender at a time; the window keeps only the newest answer
                 ref, report = await loop.run_in_executor(None, _preview_light, uid, last, doc, str(body.get("layer") or ""), px, samples, projector)
             return web.json_response({"image": ref, "report": report})
@@ -1429,7 +1667,7 @@ def _register_routes():
             path = _source_video(name)
             if not path:
                 return web.json_response({"error": "video not found: " + name.split(":", 1)[-1]}, status=404)
-            info = md.probe(path)
+            info = await asyncio.get_running_loop().run_in_executor(None, md.probe, path)   # reads the whole file once
             st = os.stat(path)
             # PROXY_VERSION: proxies made by an older media.py (e.g. before rotated phone clips) are made again
             key = hashlib.sha1(f"{PROXY_VERSION}|{path}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8", "replace")).hexdigest()[:16]
@@ -1464,16 +1702,10 @@ def _register_routes():
             doc = {"projection_mask": dict(body.get("pm") or {}, on=True)}
             if _doc_names_paths(doc) and not _route_paths_ok(request):
                 return web.json_response({"error": PATHS_OFF}, status=403)
-            m = await asyncio.get_running_loop().run_in_executor(None, projection_mask, doc, last["scene"], last["W"], last["H"], notes)
-            if m is None:
-                return web.json_response({"error": "; ".join(notes) or "no mask"}, status=404)
             pw, ph = (min(max(1, int(body.get(k) or last[d])), 8192) for k, d in (("pw", "W"), ("ph", "H")))   # a preview, never huge
-            small = cv2.resize(m, (pw, ph), interpolation=cv2.INTER_AREA)
-            out_dir = os.path.join(folder_paths.get_temp_directory(), "kuba_director", uid)
-            os.makedirs(out_dir, exist_ok=True)
-            png = np.clip(small * 255 + 0.5, 0, 255).astype(np.uint8)
-            fn = f"pmask_{hashlib.sha1(png.tobytes()).hexdigest()[:12]}.png"
-            imio.imwrite(os.path.join(out_dir, fn), png)
+            fn = await asyncio.get_running_loop().run_in_executor(None, _pmask_preview, doc, last, uid, pw, ph, notes)
+            if fn is None:
+                return web.json_response({"error": "; ".join(notes) or "no mask"}, status=404)
             return web.json_response({"image": {"filename": fn, "subfolder": f"kuba_director/{uid}", "type": "temp"},
                                       "note": "; ".join(notes)})
         except Exception as e:  # noqa: BLE001
@@ -1625,7 +1857,8 @@ class KUBA_Director(io.ComfyNode):
             ],
             outputs=[
                 io.Image.Output("image", tooltip="The composition at full size."),
-                io.Mask.Output("layer_masks", tooltip="Per placed layer: where the audience sees it (batch)."),
+                io.Mask.Output("layer_masks", tooltip="Per placed layer: where the audience sees it (batch). The copies "
+                                                      "of a repeated layer are one mask."),
                 io.Mask.Output("changed", tooltip="Re-diffused layers + edge bands: for region sampler / seam pass."),
                 RegionsType.Output("regions", tooltip="The input regions with every placed layer as a new region."),
                 io.String.Output("plan_rules", tooltip="Rules for kubakub region plan (actions, prompts, denoise)."),
@@ -1654,7 +1887,7 @@ class KUBA_Director(io.ComfyNode):
         h.update(folder_token(os.path.join(folder_paths.get_temp_directory(), "kuba_director")))
         try:                                      # an edited HDRI file re-runs the node (the path text alone does not change)
             from ..scene3d.nodes_scene3d import hdri_stamp
-            for L in (json.loads(document) if (document or "").strip() else {}).get("layers", []):
+            for L in (json.loads(document) if (document or "").strip() else {}).get("layers") or []:
                 lt = L.get("light") if isinstance(L, dict) and L.get("kind") == "light" else None
                 if isinstance(lt, dict) and lt.get("environment") == "file":
                     h.update(hdri_stamp(lt.get("hdri_file", "")).encode())
@@ -1719,6 +1952,12 @@ class KUBA_Director(io.ComfyNode):
             except ValueError as e:
                 raise ValueError(f"kubakub director: the saved composition is not valid JSON ({e}). Undo the edit "
                                  "or clear the node's document to start fresh.") from e
+            if isinstance(doc_obj, dict) and doc_obj:
+                if "layers" in doc_obj and doc_obj["layers"] is None:      # "layers": null = no layers
+                    doc_obj["layers"] = []
+                if not isinstance(doc_obj.get("layers", []), list) or not all(isinstance(L, dict) for L in doc_obj.get("layers", [])):
+                    raise rd.DocumentError("kubakub director: 'layers' in the document must be a list of layers. Undo the "
+                                           "edit or clear the node's document to start fresh.")
         doc_notes = known.check(doc_obj)                 # settings of another version: named in the report (a later format stops here)
         follow = mo.compact_tracks(tracks)               # in the document while it renders, never in the saved one
         _TRACKS[uid] = follow
@@ -1793,6 +2032,8 @@ class KUBA_Director(io.ComfyNode):
                     rgba = sources[src]
                     sources[cut] = np.concatenate([rgba[..., :3], (rgba[..., 3] * bg.mask_for(rgba[..., :3]))[..., None]], -1)
                 L["source"] = cut
+        if render_doc:
+            _repeat_sizes(render_doc, sources)
         # video layers: the frame at the timeline's current time
         media_notes = []
         seq_doc = json.loads(json.dumps(render_doc)) if render_doc else render_doc   # the sequence decodes its own frames
@@ -1830,9 +2071,7 @@ class KUBA_Director(io.ComfyNode):
         if pmask is not None:
             r["image"] = pmk.apply(r["image"], pmask)
         comp = torch.from_numpy(r["image"])[None]
-        masks = torch.zeros((max(1, len(r["layer_masks"])), H, W))     # the output format needs full masks
-        for j, (_, _, (x0, y0, x1, y1), crop) in enumerate(r["layer_masks"]):   # not k: k is the proxy scale
-            masks[j, y0:y1, x0:x1] = torch.from_numpy(crop)
+        masks, mask_notes = _still_masks(r["layer_masks"], H, W, doc_obj)
         changed = torch.from_numpy(r["changed"])[None]
         out_regions = Regions.from_numpy(r["labels"], r["table"])
         if regions is not None and regions.scope is not None:           # the scope travels on: samplers clip to it
@@ -1866,7 +2105,7 @@ class KUBA_Director(io.ComfyNode):
         placed = ", ".join(e[1] for e in r["layer_masks"]) or "none"
         report = "\n".join([f"{W}x{H}, {r['layer_count']} layers, placed: {placed}",
                             f"{len(r['table']['regions'])} regions out, changed {float(r['changed'].mean()) * 100:.1f} % of the image",
-                            f"{time.perf_counter() - t0:.1f} s", *doc_notes, *light_reports, *media_notes, *pm_notes,
+                            f"{time.perf_counter() - t0:.1f} s", *doc_notes, *light_reports, *media_notes, *pm_notes, *mask_notes,
                             *sorted({COLOUR_NOTES[str(L.get("source"))[5:]] for L in (doc_obj or {}).get("layers", [])
                                      if isinstance(L, dict) and str(L.get("source") or "")[5:] in COLOUR_NOTES}), *r["notes"]])
         log.info("[KUBA director] %s", report.replace("\n", "\n    "))

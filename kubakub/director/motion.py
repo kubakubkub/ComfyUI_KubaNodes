@@ -725,10 +725,13 @@ def repeat_offsets(b, k):
 def repeat_apply(c, b, k):
     """Places copy k: c = the layer's values (at its delayed time), changed in place."""
     dx, dy, dr, f, dop = repeat_offsets(b, k)
-    w, h = c.get("w", 0) * f, c.get("h", 0) * f
-    c["x"] = c.get("x", 0) + dx - (w - c.get("w", 0)) / 2
-    c["y"] = c.get("y", 0) + dy - (h - c.get("h", 0)) / 2
-    c["w"], c["h"] = max(1.0, w), max(1.0, h)
+    w, h = c.get("w") or 0, c.get("h") or 0             # 0 / missing = the picture's own size: it stays that
+    c["x"] = c.get("x", 0) + dx - (w * f - w) / 2
+    c["y"] = c.get("y", 0) + dy - (h * f - h) / 2
+    if w:
+        c["w"] = max(1.0, w * f)
+    if h:
+        c["h"] = max(1.0, h * f)
     c["rotation"] = c.get("rotation", 0) + dr
     c["opacity"] = min(1.0, max(0.0, c.get("opacity", 1) + dop))
     return c

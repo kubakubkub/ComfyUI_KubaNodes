@@ -96,6 +96,38 @@ except ValueError:
     check("a frame of the wrong size is refused", True)
     w.close()
 
+for fmt in ("h264", "prores422hq"):                      # stopped half way: no file that looks finished
+    d = os.path.join(tmp, "stop_" + fmt)
+    w = ex.Writer(fmt, d, "show", W, H, FPS, audio=audio, sr=SR)
+    for k in range(4):
+        w.write(*frame(k))
+    seen = os.listdir(d)
+    left = w.abort()
+    check(f"{fmt} stopped: only .part names while it runs, nothing left afterwards",
+          seen and all(".part" in f for f in seen) and left == "" and not os.path.exists(d), str(seen))
+d = os.path.join(tmp, "stop_png")
+w = ex.Writer("png8", d, "show", W, H, FPS, audio=audio, sr=SR)
+for k in range(3):
+    w.write(*frame(k))
+left = w.abort()
+check("PNG sequence stopped: the frames stay in a .part folder, no finished folder, no sound file",
+      os.listdir(d) == ["show_png.part"] and len(os.listdir(os.path.join(d, "show_png.part"))) == 3 and "3 frames" in left, left)
+w = ex.Writer("png8", os.path.join(tmp, "again"), "show", W, H, FPS)
+first = w.prep(0, *frame(0)); w.put(first)
+w.put(w.again(1, 0, first)); w.put(w.prep(2, *frame(2)))
+files = w.close()
+got = [cv2.imread(os.path.join(files[0], f"show_{k:06d}.png")) for k in range(3)]
+check("a repeated frame is written under its own number", w.n == 3 and np.array_equal(got[0], got[1]) and not np.array_equal(got[1], got[2])
+      and files[0].endswith("show_png"))
+w = ex.Writer("h264", os.path.join(tmp, "broken"), "x", W, H, FPS)
+w.write(*frame(0))
+w.proc.kill()
+try:
+    w.close()
+    check("an encoder that died: an error and no file", False)
+except RuntimeError:
+    check("an encoder that died: an error and no file", not os.path.exists(os.path.join(tmp, "broken", "x.mp4")))
+
 shutil.rmtree(tmp, ignore_errors=True)
 print()
 if failures:

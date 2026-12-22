@@ -701,7 +701,7 @@ def animate(doc, t, ctx=None):
     if not isinstance(d.get("timeline"), dict):
         d["timeline"] = {}
     d["timeline"]["time"] = t                         # stagger weights are evaluated at the document time
-    if ctx is None and any(isinstance(L, dict) and (L.get("motion") or listens(L)) for L in d.get("layers", [])):
+    if ctx is None and any(isinstance(L, dict) and (L.get("motion") or listens(L)) for L in d.get("layers") or []):
         ctx = mo.context(d)
 
     kv = lambda ks, tt: key_value(ks, tt, True)       # noqa: E731  (keys sorted once per frame below)
@@ -719,7 +719,7 @@ def animate(doc, t, ctx=None):
                 path_set(L, path, v)
 
     out = []
-    src_layers = d.get("layers", [])
+    src_layers = d.get("layers") or []
     swaps = mo.swap_clips(src_layers, t, dur, ctx) if any(isinstance(L, dict) and mo.swap_of(L.get("motion")) for L in src_layers) else {}
     for idx, L in enumerate(src_layers):
         if not isinstance(L, dict):
@@ -771,7 +771,7 @@ def animate(doc, t, ctx=None):
 def scale_doc(doc, s):
     """Placements scaled for a smaller render of the same composition (sequence previews)."""
     d = json.loads(json.dumps(doc))
-    for L in d.get("layers", []):
+    for L in d.get("layers") or []:
         for key in ("x", "y", "w", "h"):
             if _is_num(L.get(key)):
                 L[key] = L[key] * s
@@ -913,6 +913,18 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
             m = mc[k] = np.isin(labels, ids)
         return m
 
+    def clip_box(ids, feather):                          # the box around a selection and its soft edge, or None (nothing)
+        k = ("box", tuple(ids))
+        if k not in mc:
+            m = full_mask(ids) if ids and labels is not None else np.zeros((1, 1), bool)
+            rows, cols = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
+            mc[k] = (int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1) if len(rows) else None
+        if mc[k] is None:
+            return None
+        g = int(np.ceil(2 * feather)) + 2 if feather >= 0.5 else 0      # OpenCV's blur reaches 4 sigma, sigma = feather / 2
+        x0, y0, x1, y1 = mc[k]
+        return max(0, x0 - g), max(0, y0 - g), min(W, x1 + g), min(H, y1 + g)
+
     def fill_clip(L):                                    # the regions a shader fill is clipped to, for its own field
         if not L["clip"] or labels is None:
             return None
@@ -1045,12 +1057,26 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
                 piece = [(x0, y0, x1, y1), np.clip(base_part * (1 - rr["amount"] + rr["amount"] * shade), 0, 1).astype(np.float32), pal]
         return piece
 
+    # what is drawn: not the hidden layers, and in a frame (image_only) not the fully transparent ones either (the still
+    # lists those with their masks). A layer that is not drawn is only placed when a drawn one takes it as its mask.
+    drawn = [L["visible"] and (L["opacity"] > 0 or not image_only) for L in layers]
+    last_use = {}                        # layers another one takes as its mask -> the last (topmost) layer that needs them
+    for k, q in enumerate(layers):
+        if drawn[k] and q["mask"]["by"]:
+            for j in (range(k + 1, min(k + 2, n)) if q["mask"]["by"] == "below" else [m for m, o in enumerate(layers) if o["id"] == q["mask"]["by"]]):
+                last_use[j] = min(last_use.get(j, k), k)
     # every layer's own pixels: (box, rgb or None = the base image, alpha or None = opaque)
-    own = [None] * n
+    own, made = [None] * n, set()
     late = set()                         # shader fills that read what is under them: drawn when that is known
-    masking = {j for k, q in enumerate(layers) if q["mask"]["by"]       # layers another one takes as its mask
-               for j in ([k + 1] if q["mask"]["by"] == "below" else [m for m, o in enumerate(layers) if o["id"] == q["mask"]["by"]])}
-    for i, L in enumerate(layers):
+
+    def own_of(i):
+        """Layer i's own pixels, placed the first time they are asked for."""
+        if i not in made:
+            made.add(i)
+            own[i] = place_layer(i, layers[i])
+        return own[i]
+
+    def place_layer(i, L):
         if L["kind"] == "base":
             alpha = None if base_a is None else base_a.copy()
             if L["holes"]:
@@ -1065,7 +1091,7 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
             src = None
             if reads_below(L):                        # here only its box and shape, in its colour
                 late.add(i)
-            elif is_shader(L) and (L["visible"] or i in masking):
+            elif is_shader(L):
                 try:
                     src, Lp = shader_source(L, tl_now, clip=fill_clip(L), canvas=(W, H))
                 except Exception as e:  # noqa: BLE001      a broken shader must not cost the frame: its colour shows
@@ -1075,7 +1101,7 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
             got = place(src, Lp, W, H)
             if got is None:
                 notes.append(f"{L['name']}: outside the canvas or empty")
-                continue
+                return None
             piece = list(got)
         elif L["kind"] in ("image", "paint", "light"):
             key = f"light:{L['id']}" if L["kind"] == "light" else L["source"]
@@ -1084,7 +1110,7 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
                 if L["visible"]:
                     notes.append(f"{L['name']}: " + ("not rendered (connect a scene)" if L["kind"] == "light"
                                                      else f"source '{key}' not found") + ", layer skipped")
-                continue
+                return None
             if key.startswith(("media:", "light:")):    # video / light frames: new pictures every frame
                 got = place(_as_rgba(src), L, W, H) if L["kind"] == "image" else _full(_as_rgba(src), W, H)
             elif L["kind"] == "image":                  # premultiplied once per source (repeat copies, frames)
@@ -1094,11 +1120,16 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
                 got = _per_source(mc, "full", src, lambda: _full(_as_rgba(src), W, H), W, H)
             if got is None:
                 notes.append(f"{L['name']}: outside the canvas or empty")
-                continue
+                return None
             piece = list(got)
         else:
-            continue
-        own[i] = piece if i in late else finish(L, piece)
+            return None
+        return piece if i in late else finish(L, piece)
+
+    if not image_only:                   # the still keeps every shape for its masks: placed now, notes in layer order
+        for i in range(n):
+            if drawn[i] or i in last_use:
+                own_of(i)
 
     def mask_crop(i, box):
         """The mask layer's value (shape / brightness, inverted) over box, or None when there is no mask."""
@@ -1106,7 +1137,7 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
         if not m["by"]:
             return None
         j = i + 1 if m["by"] == "below" else next((k for k, q in enumerate(layers) if q["id"] == m["by"]), None)
-        if j is None or j >= n or j == i or own[j] is None:
+        if j is None or j >= n or j == i or own_of(j) is None:
             if (i, "mask") not in warned:
                 notes.append(f"{layers[i]['name']}: mask layer '{m['by']}' not usable, mask ignored")
                 warned.add((i, "mask"))
@@ -1139,14 +1170,22 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
     comp = np.zeros((H, W, 3), np.float32)
     cov = np.zeros((H, W), np.float32) if with_alpha else None
     shape = [None] * n                   # (box, alpha incl. clip and mask, or None = opaque full canvas)
-    for i in range(n - 1, -1, -1):
+
+    def draw(i):
         L = layers[i]
-        if not L["visible"]:
-            continue
         op = L["opacity"]
         if L["kind"] == "adjust":
             a_ = L["adjust"]
             clip_ids = ids_of(L["clip"], f"{L['name']} clip") if L["clip"] else None
+            ax0, ay0, ax1, ay1 = FULL
+            if clip_ids is not None and not L["clip_mix"]:      # clipped: only the box its regions lie in is graded
+                got = clip_box(clip_ids, L["clip_feather"])
+                if got is None:
+                    mask_crop(i, (0, 0, W, 0))                  # (still notes a mask that cannot be used)
+                    return
+                ax0, ay0, ax1, ay1 = got
+                # OpenCV rounds the last few pixels of a row differently: they stay outside the clip, or the rows whole
+                ax0, ax1 = (ax0, ax1 + 16) if ax1 + 16 <= W - 16 else (0, W)
             fx_full = None
             if fxm.active(L["fx"]):                     # effects on everything below (they need the whole frame)
                 graded = bl.grade(comp, a_["brightness"], a_["contrast"], a_["saturate"], a_["hue"], a_["sepia"])
@@ -1158,20 +1197,20 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
 
             def adj_strip(rr, i=i, L=L, a_=a_, op=op, clip_ids=clip_ids, fx_full=fx_full):
                 r0, r1 = rr
-                sub = comp[r0:r1]
-                al = np.full((r1 - r0, W), op, np.float32)
+                sub = comp[r0:r1, ax0:ax1]
+                al = np.full((r1 - r0, ax1 - ax0), op, np.float32)
                 if clip_ids is not None:
-                    al *= clip_crop(L, clip_ids, (0, r0, W, r1))
-                mk = mask_crop(i, (0, r0, W, r1))
+                    al *= clip_crop(L, clip_ids, (ax0, r0, ax1, r1))
+                mk = mask_crop(i, (ax0, r0, ax1, r1))
                 if mk is not None:
                     al *= mk
-                src_ = fx_full[r0:r1] if fx_full is not None else bl.grade(sub, a_["brightness"], a_["contrast"], a_["saturate"],
+                src_ = fx_full[r0:r1, ax0:ax1] if fx_full is not None else bl.grade(sub, a_["brightness"], a_["contrast"], a_["saturate"],
                                                                            a_["hue"], a_["sepia"])
                 bl.composite_into(sub, src_, al, L["blend"])
-            run_strips(adj_strip, list(_strips(0, H)))
-            continue
-        if own[i] is None:
-            continue
+            run_strips(adj_strip, [rr for rr in _strips(0, H) if rr[1] > ay0 and rr[0] < ay1])   # the strips stay on their grid
+            return
+        if own_of(i) is None:
+            return
         if i in late:                                   # its picture is everything composited so far
             try:
                 got = place(*shader_source(L, tl_now, below=comp, clip=fill_clip(L), canvas=(W, H)), W, H)
@@ -1183,7 +1222,8 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
         mk = mask_crop(i, box)
         if mk is not None:
             alpha = mk if alpha is None else alpha * mk
-        shape[i] = (box, alpha)
+        if not image_only:
+            shape[i] = (box, alpha)
         x0, y0, x1, y1 = box
 
         def lay_strip(rr, L=L, rgb=rgb, alpha=alpha, op=op, x0=x0, y0=y0, x1=x1):
@@ -1197,6 +1237,15 @@ def render(doc, base: np.ndarray, sources: dict | None = None, labels: np.ndarra
                 cv_ *= (1 - al)
                 cv_ += al
         run_strips(lay_strip, list(_strips(y0, y1)))
+
+    for i in range(n - 1, -1, -1):
+        if drawn[i]:
+            draw(i)
+        if i not in last_use:                           # its pixels go as soon as nothing needs them: a frame never
+            own[i] = None                               # holds all its layers at once
+        for j, k in last_use.items():
+            if min(j, k) == i:
+                own[j] = None
 
     if image_only:
         for r0, r1 in _strips(0, H):

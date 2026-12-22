@@ -139,6 +139,25 @@ check("muted track: not heard", np.abs(snd).max() == 0)
 fr, _, _, _ = mr.render(show([clip("v")]), 0.5, resolve, no_director)
 check("scale 0.5: half size", fr.shape[1:3] == (24, 32))
 
+# ------------------------------------------------------------------ a sound that cannot be read
+import _pack  # noqa: E402,F401  (the pack as a package, see tests/_pack.py)
+import kubapack.nodes.master.nodes_master as nm  # noqa: E402
+bad = subprocess.CompletedProcess([], 1, b"", b"x: Invalid data found when processing input")
+real_run, mr.md._run = mr.md._run, lambda *a, **k: bad
+notes_ = []
+mr._add_sound(np.zeros((2, 100), np.float32), "x.wav", {"start": 0, "length": 1, "in": 0, "out": 1, "speed": 1, "fill": "hold"}, 100, "x", notes_)
+wav_ = os.path.join(tmp, "broken.wav")
+with open(wav_, "wb") as fh_:
+    fh_.write(b"no sound")
+try:
+    nm._wave(wav_)
+    waved = True
+except RuntimeError:
+    waved = False
+mr.md._run = real_run
+check("a sound that cannot be read is in the report; its waveform is an error and not kept as silence",
+      len(notes_) == 1 and "Invalid data" in notes_[0] and not waved and not nm._WAVES, str(notes_))
+
 # ------------------------------------------------------------------ sound files
 _, snd, _, _ = mr.render(show([clip("a", start=2)]), 1.0, resolve, no_director)
 check("sound file: from 2 s for 1 s", np.abs(snd[:, :2 * 44100 - 100]).max() == 0 and np.abs(snd[:, 2 * 44100 + 100:3 * 44100 - 100]).max() > 0.05

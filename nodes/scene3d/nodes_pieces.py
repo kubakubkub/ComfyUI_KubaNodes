@@ -424,11 +424,13 @@ class KUBA_PiecesRender(io.ComfyNode):
             todo[i] = part
         bar = comfy.utils.ProgressBar(len(todo))
         got, rendered, per = [], 0, []
+        hold = ns.bridge.Hold()                              # the cache clean-up leaves this run's files alone
+        hold.add(*ns.bridge.files_of(todo))
         for c0 in range(0, len(todo), CHUNK):
             mm.throw_exception_if_processing_interrupted()   # Stop works between chunks
             chunk = todo[c0:c0 + CHUNK]
             g, missing, rj = ns.relight_frames(scene, chunk, rw, rh, int(samples),
-                                              timeout=max(900, len(chunk) * max(10, int(samples)) * 2))
+                                              timeout=max(900, len(chunk) * max(10, int(samples)) * 2), hold=hold)
             got += g
             rendered += len(missing)
             per += (rj or {}).get("seconds", {}).get("per_frame") or []

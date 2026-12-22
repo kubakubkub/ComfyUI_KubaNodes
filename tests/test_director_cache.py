@@ -292,6 +292,144 @@ if exe:
     two = mf.decode([3, 4])
     check("two videos decode in parallel into one window", len(two) == 2 and all(len(v) == 2 for v in two.values()))
 
+# ------------------------------------------------------------------ long sequences: memory, repeated frames, Stop, sound
+def composed(d, **kw):
+    """The sequence of d and how many frames were really composed."""
+    real, ran = nd.rd.render, []
+    nd.rd.render = lambda *a, **k: ran.append(1) or real(*a, **k)
+    try:
+        st = director(d).result[11]
+        ran.clear()
+        return sequence(st, frames=True, sequence_scale=1.0, **kw).result, len(ran)
+    finally:
+        nd.rd.render = real
+
+
+still_ = json.loads(json.dumps(doc))
+still_["layers"][0].pop("motion")
+still_["layers"][0]["anim"]["x"] = [{"t": 0.5, "v": 10}, {"t": 1.0, "v": 150}]
+out_, ran_ = composed(still_)
+nd._SEQ_CACHE.clear()
+real_key, nd._frame_key = nd._frame_key, lambda *a: None
+full_, ran_full = composed(still_)
+nd._frame_key = real_key
+check("frames in which nothing moves are composed once, same pixels, and the report says so", ran_ < 9 and ran_full == 20
+      and torch.equal(out_[0], full_[0]) and f"{20 - ran_} frames look like the one before" in out_[3], f"{ran_} of {ran_full}; {out_[3]}")
+grainy = json.loads(json.dumps(still_))
+grainy["layers"][0]["fx"] = {"grain": 0.4}
+check("grain is new in every frame: every frame is composed", composed(grainy)[1] == 20)
+
+nd._SEQ_CACHE.clear()
+st_ = director(variant(duration=2.1)).result[11]
+free_, nd._free_ram = nd._free_ram, lambda: 2 * 2 ** 20
+try:
+    sequence(st_, frames=True, sequence_scale=1.0)
+    said = ""
+except ValueError as e:
+    said = str(e)
+ex_ = sequence(st_, frames=False, export="png8", export_scale=0.5, export_name="lowram")
+check("frames that cannot fit into the free RAM are refused before rendering, naming the way out; the export still runs",
+      "21 frames" in said and "export" in said and len(os.listdir(ex_.result[5].splitlines()[0])) == 21, said)
+check("little free RAM: fewer frames at the same time, at least one", nd._workers([doc], 1920, 1080) == 1)
+nd._free_ram = lambda: 2 ** 40
+check("... and up to 8 with enough", nd._workers([doc], 1920, 1080) == max(1, min(8, (os.cpu_count() or 4) - 2)))
+nd._free_ram = free_
+
+seen_docs = []
+tracked = variant(duration=1.0)
+tracked["tracks"] = {"fps": 10, "frames": 10, "size": [W, H], "objects": []}
+real_scale, nd.rd.scale_doc = nd.rd.scale_doc, lambda d, s: seen_docs.append("tracks" in d) or real_scale(d, s)
+st_t = director(tracked).result[11]
+seen_docs.clear()
+sequence(st_t, frames=True, sequence_scale=1.0)
+nd.rd.scale_doc = real_scale
+check("the tracker's data is not copied into every frame", len(seen_docs) == 10 and not any(seen_docs), str(seen_docs))
+
+out_dir_ = os.path.join(folder_paths.get_output_directory(), "kubakub_director")
+real_render, count_ = nd.rd.render, []
+
+
+def broken_render(*a, **k):
+    count_.append(1)
+    if len(count_) > 6:
+        raise RuntimeError("out of memory")
+    return real_render(*a, **k)
+
+
+for fmt_ in ("h264", "png8"):
+    st_ = director(variant(duration=1.9)).result[11]
+    count_.clear()
+    nd.rd.render = broken_render
+    try:
+        sequence(st_, frames=False, export=fmt_, export_scale=1.0, export_name="cut" + fmt_)
+        failed_ = False
+    except RuntimeError:
+        failed_ = True
+    nd.rd.render = real_render
+    left_ = [f for dp, dn, fs in os.walk(out_dir_) if "cut" + fmt_ in dp for f in dn + fs if f.endswith((".mp4", "_png", ".wav"))]
+    check(f"an export that fails half way ({fmt_}) leaves nothing that looks finished", failed_ and not left_, str(left_))
+
+null_ = director({"version": 1, "canvas": [W, H], "timeline": {"duration": 1, "fps": 10}, "layers": None})
+check('a document with "layers": null is an empty composition, no error', null_.result[0].shape == base.shape)
+
+rep_ = {"version": 1, "canvas": [W, H], "timeline": {"duration": 1, "fps": 10, "time": 0}, "layers": [
+    {"id": "im", "name": "imp", "kind": "image", "source": "file:kuba_director/imp.png", "x": 5, "y": 5,
+     "motion": [{"id": "r", "type": "repeat", "count": 3, "dx": 70, "dy": 20, "on": True}]}, {"id": "base", "kind": "base", "name": "clay"}]}
+rs_ = director(rep_)
+sized_ = json.loads(json.dumps(rep_))
+sized_["layers"][0].update(w=80, h=60)
+check("copies of a picture without a size are as big as the picture, not 1 px", torch.equal(rs_.result[0], director(sized_).result[0])
+      and not torch.equal(rs_.result[0][0, 45:65, 150:180], base[0, 45:65, 150:180]))
+check("layer_masks: one mask per layer of the document, its copies together in it, and the report says so",
+      rs_.result[1].shape[0] == director(dict(rep_, layers=[{k: v for k, v in rep_["layers"][0].items() if k != "motion"}, rep_["layers"][1]])).result[1].shape[0]
+      and rs_.result[1].max() <= 1 and (rs_.result[1] > 0).any(0).sum() > 1.5 * 80 * 60 and "one mask per layer" in rs_.result[6], str(tuple(rs_.result[1].shape)))
+mb_, nd.MASK_BYTES = nd.MASK_BYTES, 4 * W * H
+two_ = json.loads(json.dumps(doc))
+two_["layers"].insert(1, dict(two_["layers"][1], id="im2", name="second", x=20))
+few_ = director(two_)
+nd.MASK_BYTES = mb_
+check("layer_masks: over the memory limit only the first ones, and the report names the others",
+      few_.result[1].shape[0] == 1 and "left out: " in few_.result[6], few_.result[6])
+seqr_ = sequence(rs_.result[11], frames=True, sequence_scale=1.0).result[0]
+check("... in the sequence too", torch.equal(seqr_[0], rs_.result[0][0, :seqr_.shape[1], :seqr_.shape[2]]))
+
+keyed_ = {"id": "v", "anim": {"visible": [{"t": 0.5, "v": False}, {"t": 1.0, "v": True}]}}
+g_ = nd.visible_gate(keyed_, 2.0, 10, 1000)
+check("sound follows a keyed visibility", nd.visible_gate({"id": "v"}, 2.0, 10, 1000) is None and g_.shape == (2000,)
+      and g_[600] == 0 and g_[990] == 0 and g_[1010] == 1 and g_[1900] == 1, str((g_[100], g_[600], g_[1100])))
+
+if exe:
+    big_ = nd.MediaFrames({i: (rd.animate(vdoc, i / 10), i / 10) for i in range(n)}, 1.0, [])
+    check("the window of decoded video frames follows the memory it may use", big_.window(1 << 40) == 50 and big_.window(1) == 4
+          and 4 < big_.window(2 * 20 * 2 * 48 * 32 * 4) < 50, str(big_.window(2 * 20 * 2 * 48 * 32 * 4)))
+    real_mix, made_ = md.mix, []
+    md.mix = lambda *a: made_.append(1) or real_mix(*a)
+    lazy_ = big_.sources(3, {}, lazy=True)
+    before_ = len(made_)
+    ok_ = "media:v" in lazy_ and "media:x" not in lazy_ and len(made_) == before_ and lazy_.get("media:v").shape[2] == 4 and len(made_) == before_ + 1
+    md.mix = real_mix
+    check("a video picture is made when its layer is placed, not before", ok_)
+
+# hidden and see-through layers are not placed; layers are let go once they are drawn
+import tracemalloc  # noqa: E402
+bigsrc = {"p": rng.random((40, 60, 4)).astype(np.float32)}
+many = lambda k, **kw: {"version": 1, "canvas": [900, 600], "layers": [       # noqa: E731
+    *({"id": f"l{j}", "kind": "image", "source": "p", "x": 0, "y": 0, "w": 900, "h": 600, "opacity": 0.5, **kw} for j in range(k)), {"id": "base", "kind": "base"}]}
+
+
+def peak(d):
+    b_ = np.zeros((600, 900, 3), np.float32)
+    tracemalloc.start()
+    rd.render(d, b_, bigsrc, None, None, image_only=True)
+    top = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    return top
+
+
+p2, p12 = peak(many(2)), peak(many(12))
+check("12 full size layers need no more memory than 2", p12 < 1.3 * p2, f"{p2 / 1e6:.0f} / {p12 / 1e6:.0f} MB")
+check("hidden layers cost nothing", peak(many(12, visible=False)) < 0.7 * p2)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 print("all director cache tests passed" if not failures else f"{len(failures)} FAILED: " + ", ".join(failures))

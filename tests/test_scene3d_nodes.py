@@ -311,7 +311,7 @@ try:
     # --- pieces render: exposure and the viewer --------------------------------------------------------------------------
     real_frames, jobs = ns.relight_frames, []
 
-    def fake_frames(scene, parts, rw, rh, samples, timeout=900):
+    def fake_frames(scene, parts, rw, rh, samples, timeout=900, hold=None):
         jobs.append(parts)
         got = []
         for k, _ in enumerate(parts):
