@@ -60,7 +60,7 @@ def _wave(path):
     if key not in _WAVES:
         sr = 2000
         res = md._run([md.ffmpeg_exe(), "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"])
-        mono = np.frombuffer(res.stdout, np.float32) if res.returncode == 0 else np.zeros(0, np.float32)
+        mono = md.audio_floats(res, path)              # a sound that cannot be read is an error, never kept as silence
         while len(_WAVES) >= 64:
             _WAVES.pop(next(iter(_WAVES)))
         _WAVES[key] = {"duration": round(mono.size / sr, 4), "rate": ms.WAVE_RATE, "peaks": ms.peaks(mono, sr)}

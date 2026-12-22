@@ -39,7 +39,13 @@ check("speed 2: 0.5 s on the timeline = 1 s of the file", abs(media.source_time(
 check("loop: after in..out (1 s on the timeline) it starts again", abs(media.source_time(s, 3.25)[1] - 1.5) < 1e-9)
 check("length 3 s: hidden after start + 3", media.source_time(s, 5.01) is None and media.source_time(s, 4.99) is not None)
 h = media.segments({"segments": [{"start": 0, "in": 0, "out": 2, "length": 5, "fill": "hold"}]}, 10)
-check("hold: the last frame after the end", abs(media.source_time(h, 4.0)[1] - 2.0) < 1e-9)
+hold = media.source_time(h, 4.0)[1]
+check("hold: the last frame before 'out', not the first one behind the cut", 2.0 - 2e-6 < hold < 2.0
+      and media.frame_pick(hold, 25, 250) == [(49, 1.0)] and media.frame_pick(hold, 24000 / 1001, 250) == [(47, 1.0)], str(hold))
+check("hold with frame blending: nothing of the frame behind the cut either",
+      all(i <= 49 for i, _ in media.frame_pick(hold, 25, 250, blend=True, out=2.0))
+      and [i for i, _ in media.frame_pick(1.98, 25, 250, blend=True, out=2.0)] == [49]
+      and [i for i, _ in media.frame_pick(1.9, 25, 250, blend=True, out=2.0)] == [47, 48])
 cut = media.segments({"segments": [{"start": 3, "in": 5, "out": 6}, {"start": 0, "in": 0, "out": 2}]}, 10)
 check("cut: segments sorted, a gap between them is hidden",
       [x["start"] for x in cut] == [0, 3] and media.source_time(cut, 2.5) is None
@@ -104,6 +110,19 @@ g4 = media.decode(mp4, [3, 61], info=media.probe(mp4))
 check("decode: H.264 (lossy) close to the right frame", all(np.abs(g4[k][10, 10, :3].astype(int) - colour(k)).max() < 16 for k in (3, 61)),
       str({k: g4[k][10, 10].tolist() for k in g4}))
 check("probe: no sound", media.probe(mp4)["audio"] is False)
+fast = media.decode(mov, list(range(0, 60, 4)), info=info)     # speed 4: the three frames in between are not kept
+check("decode: a sped-up clip keeps only the frames it shows", len(fast) == 15 and all(np.array_equal(fast[k][0, 0, :3], colour(k)) for k in fast)
+      and all(f.base is None and f.nbytes == W * H * 4 for f in fast.values()))
+prores = os.path.join(tmp, "count_prores.mov")
+make(prores, codec=("-c:v", "prores_ks", "-profile:v", "3"), sound=False)
+pinfo, ran = media.probe(prores), []
+real_read = media._read_frames
+media._read_frames = lambda args, *a: ran.append(args) or real_read(args, *a)
+one = media.decode(prores, [61], info=pinfo)[61]
+two = media.decode(prores, [61], info=dict(pinfo, codec="other"))[61]
+media._read_frames = real_read
+check("decode: ProRes is sought directly, without decoding the 4 s before, and gives the same frame",
+      np.array_equal(one, two) and ran[0].count("-ss") == 1 and ran[1].count("-ss") == 2, str([a.count("-ss") for a in ran]))
 
 # ------------------------------------------------------------------ sound
 segs = media.segments({"segments": [{"start": 1.0, "in": 0, "out": 2, "length": 5, "fill": "loop"}]}, info["duration"])
@@ -114,6 +133,27 @@ check("sound: plays from start, loops to fill the length", np.abs(track[:, 8100:
 fast = media.segments({"segments": [{"speed": 2}]}, info["duration"])
 _, notes = media.layer_audio(fast, lambda s: mov, 8.0, sr=8000)
 check("sound: other speeds are left out with a note", len(notes) == 1 and "speed 2" in notes[0])
+
+broken = os.path.join(tmp, "broken.mov")
+with open(broken, "wb") as fh:
+    fh.write(b"no video at all" * 50)
+try:
+    media.read_audio(broken, 0, 1.0, 8000)
+    check("sound that cannot be read is an error, not silence", False)
+except RuntimeError as e:
+    check("sound that cannot be read is an error, not silence", "broken.mov" in str(e), str(e))
+check("a file without a sound stream is silent, no error", not media.read_audio(mp4, 0, 1.0, 8000).any())
+real_audio = media.read_audio
+def half(path, t_in, dur, sr):
+    if t_in > 0:
+        raise RuntimeError("the sound of x could not be read")
+    return real_audio(path, t_in, dur, sr)
+media.read_audio = half
+segs = media.segments({"segments": [{"start": 0, "in": 0, "out": 1}, {"start": 2, "in": 3, "out": 4}]}, info["duration"])
+track, notes = media.layer_audio(segs, lambda s: mov, 4.0, sr=8000)
+media.read_audio = real_audio
+check("sound: a piece that cannot be read is noted, the other pieces still play", len(notes) == 1 and "could not be read" in notes[0]
+      and np.abs(track[:, :7000]).max() > 0.05)
 
 # ------------------------------------------------------------------ odd files (bug hunt 2026-09-26)
 def frames_file(path, n, fps, extra_in=(), extra_out=(), vf=None):
